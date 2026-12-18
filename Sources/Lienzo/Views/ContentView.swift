@@ -90,7 +90,15 @@ struct CurrentWallpaperFooter: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Divider()
-            if let current = state.current {
+            if state.hasSeparateLockScreen {
+                HStack(spacing: 8) {
+                    preview(state.current, label: "Escritorio", icon: "menubar.dock.rectangle")
+                    preview(state.lockScreenWallpaper, label: "Bloqueo", icon: "lock.fill")
+                }
+                Button("Usar el mismo en ambos") { state.unifyLockScreen() }
+                    .buttonStyle(.link)
+                    .font(.caption)
+            } else if let current = state.current {
                 LocalImage(url: state.library.thumbnailURL(for: current))
                     .frame(height: 96)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -119,6 +127,27 @@ struct CurrentWallpaperFooter: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
+    }
+
+    private func preview(_ w: Wallpaper?, label: String, icon: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Group {
+                if let w {
+                    LocalImage(url: state.library.thumbnailURL(for: w))
+                } else {
+                    // Fondo de macOS anterior a Lienzo.
+                    Rectangle().fill(.quaternary)
+                        .overlay { Image(systemName: "photo").foregroundStyle(.secondary) }
+                }
+            }
+            .frame(height: 56)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            Label(label, systemImage: icon)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .help(w?.title ?? "Fondo anterior de macOS")
     }
 }
 
@@ -176,7 +205,13 @@ struct MenuBarView: View {
 
     var body: some View {
         if let current = state.current {
-            Text(current.title)
+            Text(state.hasSeparateLockScreen ? "Escritorio: \(current.title)" : current.title)
+        }
+        if let lock = state.lockScreenWallpaper {
+            Text("Bloqueo: \(lock.title)")
+        }
+        if state.hasSeparateLockScreen {
+            Button("Usar el mismo fondo en escritorio y bloqueo") { state.unifyLockScreen() }
         }
         Button("Siguiente fondo") { state.next() }
         if state.desktop.isLive {

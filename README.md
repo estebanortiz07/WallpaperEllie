@@ -9,6 +9,8 @@ incluidos **fondos en vivo (video)** al estilo Wallpaper Engine.
   (top, recientes, aleatorio…), periodo, resolución mínima, proporción (16:10 para MacBook, ultrawide…) y categorías.
   Scroll infinito y vista previa a tamaño completo.
 - **Un clic para usarlo como fondo** o guardarlo en tu biblioteca.
+- **Escritorio y pantalla de bloqueo por separado**: con clic derecho sobre un fondo eliges si va en ambos,
+  solo en el escritorio o solo en la pantalla de bloqueo (también con el botón del candado al pasar el mouse).
 - **Biblioteca local** con favoritos, búsqueda, orden, renombrar, eliminar y «Mostrar en Finder».
 - **Importar** arrastrando o con ⌘I: imágenes (JPG, PNG, HEIC, WebP…), videos (MP4, MOV) y carpetas completas.
 - **Proyectos de Wallpaper Engine**: si apuntas a una carpeta con `project.json` de tipo *video*
@@ -58,6 +60,12 @@ Sources/Lienzo/
 ```
 
 ## Limitaciones conocidas
+
+- macOS no permite elegir la pantalla de bloqueo por separado: siempre muestra el fondo del sistema.
+  Para lograrlo, Lienzo pone la imagen de bloqueo como fondo del sistema y dibuja la del escritorio en
+  una capa propia, debajo de los íconos. Si cierras Lienzo del todo, el escritorio muestra la imagen de bloqueo
+  hasta que lo vuelvas a abrir (cerrar la ventana no basta para eso: la app sigue en la barra de menús).
+  Los videos no se reproducen en la pantalla de bloqueo; ahí se usa un fotograma.
 
 - macOS solo permite cambiar por API el fondo del **Space actual**. Los fondos en vivo sí aparecen en todos los Spaces.
 - De Wallpaper Engine solo se admiten los proyectos de tipo **video**. Los de tipo *scene* (formato propietario)

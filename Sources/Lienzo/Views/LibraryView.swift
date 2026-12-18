@@ -140,7 +140,9 @@ struct LocalCard: View {
     @State private var renaming = false
     @State private var newTitle = ""
 
-    private var isCurrent: Bool { state.currentID == wallpaper.id }
+    private var isDesktop: Bool { state.currentID == wallpaper.id }
+    private var isLockScreen: Bool { state.lockScreenID == wallpaper.id }
+    private var isCurrent: Bool { isDesktop || isLockScreen }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -163,13 +165,23 @@ struct LocalCard: View {
                     .opacity(hovering || wallpaper.isFavorite ? 1 : 0)
                 }
                 .overlay {
-                    if hovering && !isCurrent {
-                        Button { state.apply(wallpaper) } label: {
-                            Label("Usar como fondo", systemImage: "desktopcomputer")
-                                .font(.callout.weight(.medium))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .background(.regularMaterial, in: Capsule())
+                    if hovering {
+                        HStack(spacing: 6) {
+                            Button { state.apply(wallpaper, to: .both) } label: {
+                                Label("Usar como fondo", systemImage: "desktopcomputer")
+                                    .font(.callout.weight(.medium))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(.regularMaterial, in: Capsule())
+                            }
+                            .help("Escritorio y pantalla de bloqueo")
+                            Button { state.apply(wallpaper, to: .lockScreen) } label: {
+                                Image(systemName: "lock.fill")
+                                    .font(.callout.weight(.medium))
+                                    .frame(width: 32, height: 32)
+                                    .background(.regularMaterial, in: Circle())
+                            }
+                            .help("Solo en la pantalla de bloqueo")
                         }
                         .buttonStyle(.plain)
                         .transition(.opacity)
@@ -201,7 +213,8 @@ struct LocalCard: View {
         .onHover { hovering = $0 }
         .onTapGesture(count: 2) { state.apply(wallpaper) }
         .contextMenu {
-            Button("Usar como fondo") { state.apply(wallpaper) }
+            ApplyMenuItems { state.apply(wallpaper, to: $0) }
+            Divider()
             Button(wallpaper.isFavorite ? "Quitar de favoritos" : "Añadir a favoritos") {
                 state.library.toggleFavorite(wallpaper)
             }
@@ -225,7 +238,12 @@ struct LocalCard: View {
 
     private var badges: some View {
         HStack(spacing: 4) {
-            if isCurrent { badge("En uso", systemImage: "checkmark") }
+            if isDesktop && isLockScreen == false && state.hasSeparateLockScreen {
+                badge("Escritorio", systemImage: "menubar.dock.rectangle")
+            } else if isDesktop {
+                badge("En uso", systemImage: "checkmark")
+            }
+            if isLockScreen { badge("Bloqueo", systemImage: "lock.fill") }
             if wallpaper.kind == .video {
                 badge(wallpaper.durationText ?? "Video", systemImage: "play.fill")
             }

@@ -30,6 +30,25 @@ struct SettingsView: View {
             }
 
             Section {
+                LabeledContent("Pantalla de bloqueo") {
+                    if let lock = state.lockScreenWallpaper {
+                        Text(lock.title)
+                    } else {
+                        Text(state.hasSeparateLockScreen ? "Fondo anterior de macOS" : "Igual que el escritorio")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if state.hasSeparateLockScreen {
+                    Button("Usar el mismo fondo que el escritorio") { state.unifyLockScreen() }
+                }
+            } header: {
+                Text("Escritorio y pantalla de bloqueo")
+            } footer: {
+                Text("Para elegir dónde va un fondo, haz clic derecho sobre él. Con fondos distintos, macOS muestra el de bloqueo y Lienzo dibuja el del escritorio encima, debajo de los íconos. Por eso Lienzo debe seguir abierto, aunque sea solo en la barra de menús.")
+                    .foregroundStyle(.secondary)
+            }
+
+            Section {
                 SecureField("API key (opcional)", text: $apiKey)
                 HStack {
                     Link("Obtener mi API key", destination: URL(string: "https://wallhaven.cc/settings/account")!)

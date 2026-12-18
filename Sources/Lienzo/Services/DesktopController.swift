@@ -20,49 +20,89 @@ final class PlayerView: NSView {
     override func makeBackingLayer() -> CALayer { playerLayer }
 }
 
-/// Aplica fondos al escritorio:
-/// - imágenes: con la API oficial `NSWorkspace.setDesktopImageURL`.
-/// - videos: con una ventana sin bordes por pantalla en el nivel del escritorio,
-///   debajo de los íconos, como hace Wallpaper Engine.
+/// Vista que rellena la pantalla con una imagen (recortando, sin deformar).
+final class ImageFillView: NSView {
+    init(url: URL) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.cgColor
+        layer?.contentsGravity = .resizeAspectFill
+        layer?.contents = NSImage(contentsOf: url)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) no se usa") }
+}
+
+/// Aplica fondos en dos capas:
+/// - **Sistema**: la imagen que macOS guarda como fondo, con `NSWorkspace.setDesktopImageURL`.
+///   Es la que se ve en la pantalla de bloqueo.
+/// - **Capa de Lienzo**: una ventana sin bordes por pantalla, al nivel del escritorio y debajo
+///   de los íconos, con un video o una imagen. Permite que el escritorio muestre algo distinto
+///   de la pantalla de bloqueo, y es como funcionan los fondos en vivo.
 @MainActor
 @Observable
 final class DesktopController {
-    private struct LiveSlot {
-        let window: NSWindow
-        let player: AVQueuePlayer
-        let looper: AVPlayerLooper
+    enum Overlay: Equatable {
+        case image(URL)
+        case video(URL)
     }
 
-    private(set) var liveURL: URL?
+    private struct Slot {
+        let window: NSWindow
+        let player: AVQueuePlayer?
+        let looper: AVPlayerLooper?
+    }
+
+    private(set) var overlay: Overlay?
     private(set) var userPaused = false
     /// Pausa automática: pantallas dormidas, sesión bloqueada o con batería.
     private(set) var systemPaused = false
 
-    var isLive: Bool { liveURL != nil }
+    var isLive: Bool {
+        if case .video = overlay { return true }
+        return false
+    }
 
     var isMuted = true {
-        didSet { slots.forEach { $0.player.isMuted = isMuted } }
+        didSet { slots.forEach { $0.player?.isMuted = isMuted } }
     }
 
     var pauseOnBattery = true {
         didSet { updatePowerState() }
     }
 
-    @ObservationIgnored private var slots: [LiveSlot] = []
+    @ObservationIgnored private var slots: [Slot] = []
     @ObservationIgnored private var sleeping = false
     @ObservationIgnored private var onBattery = false
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    @ObservationIgnored private var occlusionObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var powerTimer: Timer?
 
     init() {
         observeSystem()
     }
 
-    // MARK: - Imágenes
+    /// Imagen que macOS tiene como fondo en la pantalla principal (fuera de Lienzo).
+    static func systemDesktopURL() -> URL? {
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return nil }
+        return NSWorkspace.shared.desktopImageURL(for: screen)
+    }
 
-    func setStatic(_ url: URL) throws {
-        stopLive()
-        try applyDesktopImage(url)
+    /// - Parameters:
+    ///   - system: imagen para el fondo del sistema (y la pantalla de bloqueo). `nil` = no tocarlo.
+    ///   - overlay: lo que Lienzo dibuja encima en el escritorio. `nil` = nada.
+    func show(system: URL?, overlay newOverlay: Overlay?) throws {
+        if let system { try applyDesktopImage(system) }
+        guard newOverlay != overlay else { return }
+        tearDownWindows()
+        overlay = newOverlay
+        userPaused = false
+        buildWindows()
+    }
+
+    func setUserPaused(_ paused: Bool) {
+        userPaused = paused
+        refreshPlayback()
     }
 
     private func applyDesktopImage(_ url: URL) throws {
@@ -75,32 +115,10 @@ final class DesktopController {
         }
     }
 
-    // MARK: - Videos en vivo
-
-    /// - Parameter poster: fotograma que se pone como fondo estático, para que el
-    ///   escritorio, la pantalla de bloqueo y Mission Control combinen con el video.
-    func setLive(_ url: URL, poster: URL?) throws {
-        stopLive()
-        if let poster, FileManager.default.fileExists(atPath: poster.path) {
-            try? applyDesktopImage(poster)
-        }
-        liveURL = url
-        buildWindows()
-    }
-
-    func stopLive() {
-        tearDownWindows()
-        liveURL = nil
-        userPaused = false
-    }
-
-    func setUserPaused(_ paused: Bool) {
-        userPaused = paused
-        refreshPlayback()
-    }
+    // MARK: - Ventanas del escritorio
 
     private func buildWindows() {
-        guard let url = liveURL else { return }
+        guard let overlay else { return }
         let desktopLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)))
 
         for screen in NSScreen.screens {
@@ -116,34 +134,43 @@ final class DesktopController {
             window.isExcludedFromWindowsMenu = true
             window.animationBehavior = .none
 
-            let player = AVQueuePlayer()
-            player.isMuted = isMuted
-            player.preventsDisplaySleepDuringVideoPlayback = false
-            let looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
+            var player: AVQueuePlayer?
+            var looper: AVPlayerLooper?
+            switch overlay {
+            case .image(let url):
+                window.contentView = ImageFillView(url: url)
+            case .video(let url):
+                let p = AVQueuePlayer()
+                p.isMuted = isMuted
+                p.preventsDisplaySleepDuringVideoPlayback = false
+                looper = AVPlayerLooper(player: p, templateItem: AVPlayerItem(url: url))
+                window.contentView = PlayerView(player: p)
+                player = p
 
-            window.contentView = PlayerView(player: player)
+                // Si la ventana queda tapada (apps a pantalla completa, ventanas maximizadas)
+                // pausamos para ahorrar batería y GPU.
+                let token = NotificationCenter.default.addObserver(
+                    forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.refreshPlayback() }
+                }
+                occlusionObservers.append(token)
+            }
+
             window.setFrame(screen.frame, display: true)
             window.orderFront(nil)
-
-            // Si la ventana queda tapada (apps a pantalla completa, ventanas maximizadas)
-            // pausamos para ahorrar batería y GPU.
-            let token = NotificationCenter.default.addObserver(
-                forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.refreshPlayback() }
-            }
-            observers.append(token)
-
-            slots.append(LiveSlot(window: window, player: player, looper: looper))
+            slots.append(Slot(window: window, player: player, looper: looper))
         }
         refreshPlayback()
     }
 
     private func tearDownWindows() {
+        occlusionObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        occlusionObservers.removeAll()
         for slot in slots {
-            slot.player.pause()
-            slot.looper.disableLooping()
-            slot.player.removeAllItems()
+            slot.player?.pause()
+            slot.looper?.disableLooping()
+            slot.player?.removeAllItems()
             slot.window.orderOut(nil)
             slot.window.close()
         }
@@ -153,11 +180,12 @@ final class DesktopController {
     private func refreshPlayback() {
         systemPaused = sleeping || (pauseOnBattery && onBattery)
         for slot in slots {
+            guard let player = slot.player else { continue }
             let visible = slot.window.occlusionState.contains(.visible)
             if userPaused || systemPaused || !visible {
-                slot.player.pause()
+                player.pause()
             } else {
-                slot.player.play()
+                player.play()
             }
         }
     }
@@ -171,7 +199,7 @@ final class DesktopController {
         observers.append(center.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                             object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.liveURL != nil else { return }
+                guard let self, self.overlay != nil else { return }
                 self.tearDownWindows()
                 self.buildWindows()
             }

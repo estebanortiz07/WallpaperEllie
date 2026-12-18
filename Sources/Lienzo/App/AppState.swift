@@ -2,6 +2,41 @@ import AppKit
 import Observation
 import ServiceManagement
 
+/// Dónde se aplica un fondo.
+enum ApplyTarget {
+    /// Escritorio y pantalla de bloqueo.
+    case both
+    /// Solo el escritorio; la pantalla de bloqueo conserva su fondo.
+    case desktop
+    /// Solo la pantalla de bloqueo; el escritorio conserva su fondo.
+    case lockScreen
+}
+
+/// Referencia a un fondo: uno de la biblioteca o un archivo externo
+/// (por ejemplo, el fondo que tenía macOS antes de usar Lienzo).
+enum WallpaperRef: Equatable {
+    case library(UUID)
+    case file(URL)
+
+    init?(storage: String?) {
+        guard let storage else { return nil }
+        if storage.hasPrefix("id:"), let id = UUID(uuidString: String(storage.dropFirst(3))) {
+            self = .library(id)
+        } else if storage.hasPrefix("file:") {
+            self = .file(URL(fileURLWithPath: String(storage.dropFirst(5))))
+        } else {
+            return nil
+        }
+    }
+
+    var storage: String {
+        switch self {
+        case .library(let id): return "id:\(id.uuidString)"
+        case .file(let url): return "file:\(url.path)"
+        }
+    }
+}
+
 /// Estado global de la app: biblioteca, escritorio, rotación y preferencias.
 @MainActor
 @Observable
@@ -19,8 +54,14 @@ final class AppState {
     /// IDs de Wallhaven que se están descargando.
     var downloading: Set<String> = []
 
-    var currentID: UUID? {
-        didSet { defaults.set(currentID?.uuidString, forKey: Keys.current) }
+    /// Fondo del escritorio.
+    private(set) var desktopRef: WallpaperRef? {
+        didSet { defaults.set(desktopRef?.storage, forKey: Keys.desktop) }
+    }
+
+    /// Fondo de la pantalla de bloqueo; `nil` = el mismo que el escritorio.
+    private(set) var lockRef: WallpaperRef? {
+        didSet { defaults.set(lockRef?.storage, forKey: Keys.lock) }
     }
 
     /// Minutos entre cambios automáticos; 0 = desactivado.
@@ -57,14 +98,28 @@ final class AppState {
         }
     }
 
+    var currentID: UUID? {
+        if case .library(let id) = desktopRef { return id }
+        return nil
+    }
+
+    var lockScreenID: UUID? {
+        if case .library(let id) = lockRef { return id }
+        return nil
+    }
+
     var current: Wallpaper? { library.item(id: currentID) }
+    var lockScreenWallpaper: Wallpaper? { library.item(id: lockScreenID) }
+    var hasSeparateLockScreen: Bool { lockRef != nil }
 
     private let defaults = UserDefaults.standard
     @ObservationIgnored private var rotationTimer: Timer?
     @ObservationIgnored private var toastTask: Task<Void, Never>?
 
     private enum Keys {
-        static let current = "currentWallpaperID"
+        static let legacyCurrent = "currentWallpaperID"
+        static let desktop = "desktopWallpaper"
+        static let lock = "lockScreenWallpaper"
         static let rotation = "rotationMinutes"
         static let rotationSource = "rotationSource"
         static let shuffle = "shuffle"
@@ -76,7 +131,14 @@ final class AppState {
     private init() {
         let d = UserDefaults.standard
         d.register(defaults: [Keys.mute: true, Keys.battery: true, Keys.shuffle: true])
-        currentID = d.string(forKey: Keys.current).flatMap(UUID.init(uuidString:))
+        if let legacy = d.string(forKey: Keys.legacyCurrent).flatMap(UUID.init(uuidString:)) {
+            desktopRef = .library(legacy)
+            d.removeObject(forKey: Keys.legacyCurrent)
+            d.set(WallpaperRef.library(legacy).storage, forKey: Keys.desktop)
+        } else {
+            desktopRef = WallpaperRef(storage: d.string(forKey: Keys.desktop))
+        }
+        lockRef = WallpaperRef(storage: d.string(forKey: Keys.lock))
         rotationMinutes = d.integer(forKey: Keys.rotation)
         rotationSource = RotationSource(rawValue: d.string(forKey: Keys.rotationSource) ?? "") ?? .favorites
         shuffle = d.bool(forKey: Keys.shuffle)
@@ -88,21 +150,85 @@ final class AppState {
     }
 
     func restoreOnLaunch() {
-        // Las imágenes las recuerda macOS; los videos hay que volver a montarlos.
-        if let current, current.kind == .video { apply(current) }
+        // Las imágenes las recuerda macOS; la capa de Lienzo (videos o un escritorio
+        // distinto de la pantalla de bloqueo) hay que volver a montarla.
+        if desktopRef != nil || lockRef != nil { refreshDesktop(touchSystem: false) }
         scheduleRotation()
     }
 
     // MARK: - Aplicar fondos
 
-    func apply(_ w: Wallpaper) {
-        let url = library.fileURL(for: w)
+    func apply(_ w: Wallpaper, to target: ApplyTarget = .both) {
+        let ref = WallpaperRef.library(w.id)
+        switch target {
+        case .both:
+            desktopRef = ref
+            lockRef = nil
+        case .desktop:
+            // La pantalla de bloqueo se queda con lo que mostraba hasta ahora.
+            if lockRef == nil { lockRef = desktopRef ?? DesktopController.systemDesktopURL().map(WallpaperRef.file) }
+            desktopRef = ref
+        case .lockScreen:
+            // El escritorio se queda con lo que mostraba hasta ahora.
+            if desktopRef == nil { desktopRef = DesktopController.systemDesktopURL().map(WallpaperRef.file) }
+            lockRef = ref
+        }
+        if lockRef == desktopRef { lockRef = nil }
+        refreshDesktop()
+    }
+
+    /// Vuelve a usar el mismo fondo en la pantalla de bloqueo que en el escritorio.
+    func unifyLockScreen() {
+        lockRef = nil
+        refreshDesktop()
+    }
+
+    private struct Resolved {
+        let url: URL
+        let kind: WallpaperKind
+        /// Imagen fija: el propio archivo, o el póster si es un video.
+        let still: URL
+    }
+
+    private func resolve(_ ref: WallpaperRef?) -> Resolved? {
+        switch ref {
+        case .library(let id):
+            guard let w = library.item(id: id) else { return nil }
+            let url = library.fileURL(for: w)
+            return Resolved(url: url, kind: w.kind, still: w.kind == .video ? library.posterURL(for: w) : url)
+        case .file(let url):
+            guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+            return Resolved(url: url, kind: .image, still: url)
+        case nil:
+            return nil
+        }
+    }
+
+    /// Lleva el escritorio al estado de `desktopRef` y `lockRef`.
+    private func refreshDesktop(touchSystem: Bool = true) {
+        let desk = resolve(desktopRef)
+        let lock = resolve(lockRef)
+        let system: URL?
+        let overlay: DesktopController.Overlay?
+
+        switch (desk, lock) {
+        case let (d?, l?):
+            // Pantalla de bloqueo = fondo del sistema; escritorio = capa de Lienzo.
+            system = l.still
+            overlay = d.kind == .video ? .video(d.url) : .image(d.url)
+        case let (d?, nil):
+            system = d.still
+            overlay = d.kind == .video ? .video(d.url) : nil
+        case let (nil, l?):
+            system = l.still
+            overlay = nil
+        case (nil, nil):
+            system = nil
+            overlay = nil
+        }
+
         do {
-            switch w.kind {
-            case .image: try desktop.setStatic(url)
-            case .video: try desktop.setLive(url, poster: library.posterURL(for: w))
-            }
-            currentID = w.id
+            try desktop.show(system: touchSystem ? system : nil, overlay: overlay)
         } catch {
             errorMessage = "No se pudo aplicar el fondo: \(error.localizedDescription)"
         }
@@ -121,17 +247,20 @@ final class AppState {
             let index = pool.firstIndex { $0.id == currentID }.map { ($0 + 1) % pool.count } ?? 0
             candidate = pool[index]
         }
-        if let candidate { apply(candidate) }
+        // La rotación cambia el escritorio. Si la pantalla de bloqueo tiene un fondo
+        // propio, lo respeta; si no, ambas siguen cambiando juntas.
+        if let candidate { apply(candidate, to: hasSeparateLockScreen ? .desktop : .both) }
     }
 
     func togglePause() { desktop.setUserPaused(!desktop.userPaused) }
 
     func remove(_ w: Wallpaper) {
-        if w.id == currentID {
-            if w.kind == .video { desktop.stopLive() }
-            currentID = nil
-        }
+        let ref = WallpaperRef.library(w.id)
+        let affected = desktopRef == ref || lockRef == ref
+        if desktopRef == ref { desktopRef = lockRef; lockRef = nil }
+        if lockRef == ref { lockRef = nil }
         library.remove(w)
+        if affected { refreshDesktop() }
     }
 
     private func rotationPool() -> [Wallpaper] {
@@ -161,10 +290,11 @@ final class AppState {
         showToast(wallhavenAPIKey.isEmpty ? "API key eliminada" : "API key guardada en el Llavero")
     }
 
-    func download(_ item: WallhavenItem, apply shouldApply: Bool) async {
+    /// - Parameter target: dónde aplicarlo al terminar; `nil` = solo guardar.
+    func download(_ item: WallhavenItem, applyTo target: ApplyTarget?) async {
         let sourceID = "wallhaven:\(item.id)"
         if let existing = library.item(sourceID: sourceID) {
-            if shouldApply { apply(existing) } else { showToast("Ya está en tu biblioteca") }
+            if let target { apply(existing, to: target) } else { showToast("Ya está en tu biblioteca") }
             return
         }
         guard !downloading.contains(item.id) else { return }
@@ -178,7 +308,7 @@ final class AppState {
                 sourceID: sourceID, sourceURL: URL(string: item.url), fileExtension: item.fileExtension,
                 tags: [item.category].compactMap { $0 }
             )
-            if shouldApply { apply(w) } else { showToast("Guardado en tu biblioteca") }
+            if let target { apply(w, to: target) } else { showToast("Guardado en tu biblioteca") }
         } catch {
             errorMessage = "No se pudo descargar: \(error.localizedDescription)"
         }

@@ -154,10 +154,10 @@ struct RemoteCard: View {
                             ProgressView().controlSize(.small)
                         } else {
                             iconButton(isSaved ? "checkmark" : "arrow.down", help: isSaved ? "En tu biblioteca" : "Guardar") {
-                                Task { await state.download(item, apply: false) }
+                                Task { await state.download(item, applyTo: nil) }
                             }
                             iconButton("desktopcomputer", help: "Usar como fondo") {
-                                Task { await state.download(item, apply: true) }
+                                Task { await state.download(item, applyTo: .both) }
                             }
                         }
                     }
@@ -182,8 +182,8 @@ struct RemoteCard: View {
             .animation(.easeOut(duration: 0.15), value: hovering)
             .onHover { hovering = $0 }
             .contextMenu {
-                Button("Usar como fondo") { Task { await state.download(item, apply: true) } }
-                Button("Guardar en biblioteca") { Task { await state.download(item, apply: false) } }
+                ApplyMenuItems { target in Task { await state.download(item, applyTo: target) } }
+                Button("Guardar en biblioteca") { Task { await state.download(item, applyTo: nil) } }
                 Divider()
                 if let url = URL(string: item.url) { Link("Abrir en wallhaven.cc", destination: url) }
             }
@@ -252,14 +252,24 @@ struct RemoteDetailView: View {
                 if state.downloading.contains(item.id) {
                     ProgressView().controlSize(.small)
                 }
-                Button("Guardar") { Task { await state.download(item, apply: false) } }
-                Button("Usar como fondo") {
+                Button("Guardar") { Task { await state.download(item, applyTo: nil) } }
+                Menu {
+                    ApplyMenuItems { target in
+                        Task {
+                            await state.download(item, applyTo: target)
+                            dismiss()
+                        }
+                    }
+                } label: {
+                    Text("Usar como fondo")
+                } primaryAction: {
                     Task {
-                        await state.download(item, apply: true)
+                        await state.download(item, applyTo: .both)
                         dismiss()
                     }
                 }
-                .keyboardShortcut(.defaultAction)
+                .fixedSize()
+                .help("Clic: escritorio y bloqueo. Flecha: elegir dónde.")
                 Button("Cerrar") { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
@@ -276,5 +286,22 @@ extension Color {
         self.init(red: Double((value >> 16) & 0xFF) / 255,
                   green: Double((value >> 8) & 0xFF) / 255,
                   blue: Double(value & 0xFF) / 255)
+    }
+}
+
+/// Las tres formas de aplicar un fondo, para menús contextuales y desplegables.
+struct ApplyMenuItems: View {
+    let action: (ApplyTarget) -> Void
+
+    var body: some View {
+        Button { action(.both) } label: {
+            Label("Escritorio y pantalla de bloqueo", systemImage: "rectangle.on.rectangle")
+        }
+        Button { action(.desktop) } label: {
+            Label("Solo en el escritorio", systemImage: "menubar.dock.rectangle")
+        }
+        Button { action(.lockScreen) } label: {
+            Label("Solo en la pantalla de bloqueo", systemImage: "lock")
+        }
     }
 }
