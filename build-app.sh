@@ -9,7 +9,7 @@ CONFIG="${1:-release}"
 # SwiftUI usa macros (@State) cuyo complemento solo viene con Xcode completo,
 # no con las Command Line Tools.
 DEV_DIR="$(xcode-select -p 2>/dev/null || true)"
-if [[ "$DEV_DIR" != *".app/Contents/Developer"* ]]; then
+if [[ "${DEV_DIR}" != *".app/Contents/Developer"* ]]; then
   echo "✗ Lienzo necesita Xcode completo (ahora se usa: ${DEV_DIR:-nada})."
   echo "  1. Instala Xcode desde la App Store y ábrelo una vez."
   echo "  2. Ejecuta: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer"
@@ -18,19 +18,19 @@ if [[ "$DEV_DIR" != *".app/Contents/Developer"* ]]; then
 fi
 APP="build/Lienzo.app"
 
-echo "▸ Compilando ($CONFIG)…"
-swift build -c "$CONFIG"
-BIN="$(swift build -c "$CONFIG" --show-bin-path)/Lienzo"
+echo "▸ Compilando (${CONFIG})…"
+swift build -c "${CONFIG}"
+BIN="$(swift build -c "${CONFIG}" --show-bin-path)/Lienzo"
 
-echo "▸ Armando $APP…"
-rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN" "$APP/Contents/MacOS/Lienzo"
-cp Support/Info.plist "$APP/Contents/Info.plist"
+echo "▸ Armando ${APP}…"
+rm -rf "${APP}"
+mkdir -p "${APP}/Contents/MacOS" "${APP}/Contents/Resources"
+cp "${BIN}" "${APP}/Contents/MacOS/Lienzo"
+cp Support/Info.plist "${APP}/Contents/Info.plist"
 
 echo "▸ Firmando (ad-hoc)…"
-codesign --force --deep --sign - "$APP"
+codesign --force --deep --sign - "${APP}"
 
-echo "✓ Listo: $APP"
-echo "  Ábrela con:  open \"$APP\""
-echo "  O instálala: cp -R \"$APP\" /Applications/"
+echo "✓ Listo: ${APP}"
+echo "  Ábrela con:  open \"${APP}\""
+echo "  O instálala: cp -R \"${APP}\" /Applications/"
