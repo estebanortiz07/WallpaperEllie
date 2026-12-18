@@ -1,10 +1,21 @@
 #!/usr/bin/env bash
 # Compila Lienzo y arma Lienzo.app en ./build
-# Requisitos: macOS 14+ y Xcode 15+ (o las Command Line Tools con Swift 5.9+).
+# Requisitos: macOS 14+ y Xcode 15+ completo (las Command Line Tools solas no bastan).
 set -euo pipefail
 cd "$(dirname "$0")"
 
 CONFIG="${1:-release}"
+
+# SwiftUI usa macros (@State) cuyo complemento solo viene con Xcode completo,
+# no con las Command Line Tools.
+DEV_DIR="$(xcode-select -p 2>/dev/null || true)"
+if [[ "$DEV_DIR" != *".app/Contents/Developer"* ]]; then
+  echo "✗ Lienzo necesita Xcode completo (ahora se usa: ${DEV_DIR:-nada})."
+  echo "  1. Instala Xcode desde la App Store y ábrelo una vez."
+  echo "  2. Ejecuta: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer"
+  echo "  3. Vuelve a ejecutar ./build-app.sh"
+  exit 1
+fi
 APP="build/Lienzo.app"
 
 echo "▸ Compilando ($CONFIG)…"

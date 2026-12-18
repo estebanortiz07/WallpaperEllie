@@ -24,7 +24,9 @@ incluidos **fondos en vivo (video)** al estilo Wallpaper Engine.
 
 ## Compilar y ejecutar
 
-Requisitos: **macOS 14 Sonoma o posterior** y **Xcode 15+** (o las Command Line Tools con Swift 5.9+).
+Requisitos: **macOS 14 Sonoma o posterior** y **Xcode 15+ completo**, instalado desde la App Store.
+Las Command Line Tools solas no bastan, porque no incluyen el complemento de macros de SwiftUI.
+Tras instalar Xcode, ejecuta `sudo xcode-select -s /Applications/Xcode.app/Contents/Developer`.
 
 ```bash
 cd lienzo-mac
