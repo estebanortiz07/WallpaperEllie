@@ -1,0 +1,375 @@
+import Foundation
+
+/// Un fondo de cualquier fuente, ya normalizado para la cuadrícula y el editor.
+struct RemoteWallpaper: Identifiable, Hashable {
+    let id: String
+    let source: WallpaperSourceKind
+    /// Miniatura con la misma proporción que la imagen completa (el editor depende de ello).
+    let thumbURL: URL
+    let fullURL: URL
+    let width: Int
+    let height: Int
+    var pageURL: URL?
+    var author: String?
+    /// Unsplash pide avisar cuando se descarga una foto.
+    var downloadPingURL: URL?
+
+    var aspect: CGFloat { CGFloat(width) / CGFloat(max(height, 1)) }
+    var resolutionText: String { "\(width)×\(height)" }
+}
+
+enum WallpaperSourceKind: String, CaseIterable, Identifiable {
+    case wallhaven, reddit, unsplash, pexels, picsum
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .wallhaven: return "Wallhaven"
+        case .reddit: return "Reddit"
+        case .unsplash: return "Unsplash"
+        case .pexels: return "Pexels"
+        case .picsum: return "Picsum"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .wallhaven: return "paintpalette"
+        case .reddit: return "person.3"
+        case .unsplash: return "camera"
+        case .pexels: return "camera.aperture"
+        case .picsum: return "photo.on.rectangle"
+        }
+    }
+
+    /// Cuenta del Llavero donde se guarda su API key, si la necesita.
+    var keyAccount: String? {
+        switch self {
+        case .unsplash: return "unsplashAccessKey"
+        case .pexels: return "pexelsAPIKey"
+        default: return nil
+        }
+    }
+
+    var signupURL: URL? {
+        switch self {
+        case .unsplash: return URL(string: "https://unsplash.com/oauth/applications")
+        case .pexels: return URL(string: "https://www.pexels.com/api/new/")
+        default: return nil
+        }
+    }
+
+    var supportsSearch: Bool { self != .picsum }
+    var supportsSorting: Bool { self == .wallhaven }
+}
+
+/// Lo que pide la pantalla de Explorar.
+struct SourceRequest {
+    enum Orientation { case portrait, landscape }
+
+    var orientation: Orientation
+    /// Texto escrito + tema, ya combinados.
+    var query: String
+    var sorting: WallhavenQuery.Sorting
+    var includeAnime: Bool
+    var screenPixels: CGSize
+    var apiKey: String?
+}
+
+struct SourcePage {
+    var items: [RemoteWallpaper]
+    /// `nil` = no hay más páginas.
+    var next: String?
+}
+
+enum SourceError: LocalizedError {
+    case missingKey(WallpaperSourceKind)
+    case unauthorized(WallpaperSourceKind)
+    case rateLimited(WallpaperSourceKind)
+    case http(WallpaperSourceKind, Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .missingKey(let s): return "Para usar \(s.title) añade tu API key gratuita en Ajustes."
+        case .unauthorized(let s): return "La API key de \(s.title) no es válida. Revísala en Ajustes."
+        case .rateLimited(let s): return "\(s.title) limita cuántas búsquedas se pueden hacer por hora. Espera un poco o prueba otra fuente."
+        case .http(let s, let code): return "\(s.title) respondió con un error (\(code))."
+        }
+    }
+}
+
+/// Conectores de cada fuente. Son funciones no aisladas: la red y el JSON se procesan
+/// fuera del hilo principal.
+enum WallpaperSources {
+    static func fetch(_ source: WallpaperSourceKind, _ req: SourceRequest, cursor: String?) async throws -> SourcePage {
+        let page: SourcePage
+        switch source {
+        case .wallhaven: page = try await wallhaven(req, cursor: cursor)
+        case .reddit: page = try await reddit(req, cursor: cursor)
+        case .unsplash: page = try await unsplash(req, cursor: cursor)
+        case .pexels: page = try await pexels(req, cursor: cursor)
+        case .picsum: page = try await picsum(req, cursor: cursor)
+        }
+        // Quita lo que no encaja con la orientación pedida o es demasiado pequeño.
+        return SourcePage(items: page.items.filter { fits($0, req) }, next: page.next)
+    }
+
+    private static func fits(_ w: RemoteWallpaper, _ req: SourceRequest) -> Bool {
+        switch req.orientation {
+        case .portrait:
+            // Vertical y con al menos ~90 % de la resolución de la pantalla.
+            return w.height > w.width
+                && CGFloat(w.width) >= req.screenPixels.width * 0.9
+                && CGFloat(w.height) >= req.screenPixels.height * 0.9
+        case .landscape:
+            // Al recortar en vertical se usa toda la altura: que llegue casi a la de la pantalla.
+            return w.width >= w.height && CGFloat(w.height) >= req.screenPixels.height * 0.8
+        }
+    }
+
+    // MARK: - Utilidades
+
+    private static func get(_ url: URL, source: WallpaperSourceKind, headers: [String: String] = [:]) async throws -> Data {
+        var request = URLRequest(url: url)
+        request.setValue("ios:app.lienzo.wallpapers:v1.0 (app personal de fondos)", forHTTPHeaderField: "User-Agent")
+        for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        if let http = response as? HTTPURLResponse {
+            switch http.statusCode {
+            case 200..<300: break
+            case 401, 403: throw SourceError.unauthorized(source)
+            case 429: throw SourceError.rateLimited(source)
+            default: throw SourceError.http(source, http.statusCode)
+            }
+        }
+        return data
+    }
+
+    private static func url(_ base: String, _ query: [String: String?]) -> URL {
+        var c = URLComponents(string: base)!
+        c.queryItems = query.compactMap { k, v in v.map { URLQueryItem(name: k, value: $0) } }
+            .sorted { $0.name < $1.name }
+        return c.url!
+    }
+
+    private static func key(_ req: SourceRequest, _ source: WallpaperSourceKind) throws -> String {
+        guard let k = req.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !k.isEmpty else {
+            throw SourceError.missingKey(source)
+        }
+        return k
+    }
+
+    // MARK: - Wallhaven (sin clave)
+
+    private static func wallhaven(_ req: SourceRequest, cursor: String?) async throws -> SourcePage {
+        // cursor = "página|semilla" (la semilla mantiene el orden aleatorio entre páginas).
+        let parts = cursor?.split(separator: "|", omittingEmptySubsequences: false).map(String.init) ?? []
+        let page = parts.first.flatMap(Int.init) ?? 1
+        let seed = parts.count > 1 && !parts[1].isEmpty ? parts[1] : nil
+
+        var q = WallhavenQuery()
+        q.text = req.query
+        q.sorting = req.sorting
+        q.general = true
+        q.anime = req.includeAnime
+        q.people = false
+        switch req.orientation {
+        case .portrait:
+            q.ratio = .portrait
+            q.minResolutionOverride = "\(Int(req.screenPixels.width))x\(Int(req.screenPixels.height))"
+        case .landscape:
+            q.ratio = .landscape
+            q.minResolutionOverride = "3840x2160"
+        }
+        let response = try await WallhavenClient.search(q, page: page, seed: seed, apiKey: nil)
+        let items = response.data.compactMap { item -> RemoteWallpaper? in
+            guard let thumb = URL(string: item.thumbs.original), let full = URL(string: item.path) else { return nil }
+            return RemoteWallpaper(id: "wallhaven:\(item.id)", source: .wallhaven, thumbURL: thumb, fullURL: full,
+                                   width: item.dimensionX, height: item.dimensionY, pageURL: URL(string: item.url))
+        }
+        let next = response.meta.currentPage < response.meta.lastPage
+            ? "\(response.meta.currentPage + 1)|\(response.meta.seed ?? seed ?? "")" : nil
+        return SourcePage(items: items, next: next)
+    }
+
+    // MARK: - Reddit (sin clave)
+
+    private static let portraitSubreddits = "iphonewallpapers+MobileWallpaper+Amoledbackgrounds+phonewallpapers+VerticalWallpapers"
+    private static let landscapeSubreddits = "wallpaper+wallpapers+EarthPorn+SpacePorn+CityPorn+WidescreenWallpaper"
+
+    private struct RedditListing: Decodable {
+        struct Listing: Decodable { let after: String?; let children: [Child] }
+        struct Child: Decodable { let data: Post }
+        struct Post: Decodable {
+            let id: String
+            let title: String
+            let url: String?
+            let permalink: String
+            let over18: Bool?
+            let author: String?
+            let preview: Preview?
+        }
+        struct Preview: Decodable { let images: [Image] }
+        struct Image: Decodable { let source: Resolution; let resolutions: [Resolution] }
+        struct Resolution: Decodable { let url: String; let width: Int; let height: Int }
+        let data: Listing
+    }
+
+    private static func reddit(_ req: SourceRequest, cursor: String?) async throws -> SourcePage {
+        let subs = req.orientation == .portrait ? portraitSubreddits : landscapeSubreddits
+        let base = "https://www.reddit.com/r/\(subs)"
+        let endpoint: URL
+        if req.query.isEmpty {
+            endpoint = url("\(base)/top.json", ["t": "month", "limit": "100", "raw_json": "1", "after": cursor])
+        } else {
+            endpoint = url("\(base)/search.json", ["q": req.query, "restrict_sr": "1", "sort": "top", "t": "all",
+                                                    "limit": "100", "raw_json": "1", "after": cursor])
+        }
+        let data = try await get(endpoint, source: .reddit)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let listing = try decoder.decode(RedditListing.self, from: data).data
+
+        let items = listing.children.compactMap { child -> RemoteWallpaper? in
+            let post = child.data
+            guard post.over18 != true, let image = post.preview?.images.first else { return nil }
+            // Imagen original si es un enlace directo; si no, la versión de máxima calidad de Reddit.
+            let direct = post.url.flatMap(URL.init(string:)).flatMap { u -> URL? in
+                ["jpg", "jpeg", "png"].contains(u.pathExtension.lowercased()) ? u : nil
+            }
+            guard let full = direct ?? URL(string: image.source.url) else { return nil }
+            let thumbRes = image.resolutions.first { $0.width >= 480 } ?? image.resolutions.last ?? image.source
+            guard let thumb = URL(string: thumbRes.url) else { return nil }
+            return RemoteWallpaper(id: "reddit:\(post.id)", source: .reddit, thumbURL: thumb, fullURL: full,
+                                   width: image.source.width, height: image.source.height,
+                                   pageURL: URL(string: "https://www.reddit.com\(post.permalink)"),
+                                   author: post.author.map { "u/\($0)" })
+        }
+        return SourcePage(items: items, next: listing.after)
+    }
+
+    // MARK: - Unsplash (clave gratuita)
+
+    private struct UnsplashSearch: Decodable {
+        struct Photo: Decodable {
+            struct URLs: Decodable { let raw: String; let small: String }
+            struct Links: Decodable { let html: String; let downloadLocation: String }
+            struct User: Decodable { let name: String }
+            let id: String
+            let width: Int
+            let height: Int
+            let urls: URLs
+            let links: Links
+            let user: User
+        }
+        let totalPages: Int
+        let results: [Photo]
+    }
+
+    private static func unsplash(_ req: SourceRequest, cursor: String?) async throws -> SourcePage {
+        let apiKey = try key(req, .unsplash)
+        let page = cursor.flatMap(Int.init) ?? 1
+        let endpoint = url("https://api.unsplash.com/search/photos", [
+            "query": req.query.isEmpty ? "wallpaper" : req.query,
+            "orientation": req.orientation == .portrait ? "portrait" : "landscape",
+            "per_page": "30",
+            "page": String(page),
+            "content_filter": "high",
+        ])
+        let data = try await get(endpoint, source: .unsplash,
+                                 headers: ["Authorization": "Client-ID \(apiKey)", "Accept-Version": "v1"])
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let result = try decoder.decode(UnsplashSearch.self, from: data)
+
+        let items = result.results.compactMap { p -> RemoteWallpaper? in
+            // Unsplash redimensiona en su servidor: pedimos lo justo para que se vea nítido.
+            let sizeParam = req.orientation == .portrait
+                ? "w=\(Int(req.screenPixels.width * 2))" : "h=\(Int(req.screenPixels.height * 1.2))"
+            guard let full = URL(string: "\(p.urls.raw)&\(sizeParam)&fm=jpg&q=90"),
+                  let thumb = URL(string: p.urls.small) else { return nil }
+            var w = RemoteWallpaper(id: "unsplash:\(p.id)", source: .unsplash, thumbURL: thumb, fullURL: full,
+                                    width: p.width, height: p.height, pageURL: URL(string: p.links.html),
+                                    author: p.user.name)
+            var ping = URLComponents(string: p.links.downloadLocation)
+            ping?.queryItems = (ping?.queryItems ?? []) + [URLQueryItem(name: "client_id", value: apiKey)]
+            w.downloadPingURL = ping?.url
+            return w
+        }
+        return SourcePage(items: items, next: page < result.totalPages ? String(page + 1) : nil)
+    }
+
+    // MARK: - Pexels (clave gratuita)
+
+    private struct PexelsSearch: Decodable {
+        struct Photo: Decodable {
+            struct Src: Decodable { let original: String; let medium: String }
+            let id: Int
+            let width: Int
+            let height: Int
+            let url: String
+            let photographer: String
+            let src: Src
+        }
+        let photos: [Photo]
+        let nextPage: String?
+    }
+
+    private static func pexels(_ req: SourceRequest, cursor: String?) async throws -> SourcePage {
+        let apiKey = try key(req, .pexels)
+        let page = cursor.flatMap(Int.init) ?? 1
+        let endpoint = url("https://api.pexels.com/v1/search", [
+            "query": req.query.isEmpty ? "wallpaper" : req.query,
+            "orientation": req.orientation == .portrait ? "portrait" : "landscape",
+            "size": "large",
+            "per_page": "40",
+            "page": String(page),
+        ])
+        let data = try await get(endpoint, source: .pexels, headers: ["Authorization": apiKey])
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let result = try decoder.decode(PexelsSearch.self, from: data)
+
+        let items = result.photos.compactMap { p -> RemoteWallpaper? in
+            let sizeParam = req.orientation == .portrait
+                ? "w=\(Int(req.screenPixels.width * 2))" : "h=\(Int(req.screenPixels.height * 1.2))"
+            guard let full = URL(string: "\(p.src.original)?auto=compress&cs=tinysrgb&\(sizeParam)"),
+                  let thumb = URL(string: p.src.medium) else { return nil }
+            return RemoteWallpaper(id: "pexels:\(p.id)", source: .pexels, thumbURL: thumb, fullURL: full,
+                                   width: p.width, height: p.height, pageURL: URL(string: p.url),
+                                   author: p.photographer)
+        }
+        return SourcePage(items: items, next: result.nextPage != nil ? String(page + 1) : nil)
+    }
+
+    // MARK: - Picsum (sin clave)
+
+    private struct PicsumPhoto: Decodable {
+        let id: String
+        let author: String
+        let width: Int
+        let height: Int
+        let url: String
+        let downloadUrl: String
+    }
+
+    private static func picsum(_ req: SourceRequest, cursor: String?) async throws -> SourcePage {
+        let page = cursor.flatMap(Int.init) ?? 1
+        let endpoint = url("https://picsum.photos/v2/list", ["page": String(page), "limit": "100"])
+        let data = try await get(endpoint, source: .picsum)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let photos = try decoder.decode([PicsumPhoto].self, from: data)
+
+        let items = photos.compactMap { p -> RemoteWallpaper? in
+            // Miniatura de 400 px de ancho con la misma proporción que el original.
+            let thumbHeight = max(1, Int((400 * Double(p.height) / Double(max(p.width, 1))).rounded()))
+            guard let thumb = URL(string: "https://picsum.photos/id/\(p.id)/400/\(thumbHeight)"),
+                  let full = URL(string: p.downloadUrl) else { return nil }
+            return RemoteWallpaper(id: "picsum:\(p.id)", source: .picsum, thumbURL: thumb, fullURL: full,
+                                   width: p.width, height: p.height, pageURL: URL(string: p.url), author: p.author)
+        }
+        return SourcePage(items: items, next: photos.count < 100 ? nil : String(page + 1))
+    }
+}

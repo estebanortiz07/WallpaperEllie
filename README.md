@@ -45,7 +45,9 @@ Para desarrollar con Xcode: `open Package.swift` y ejecuta el esquema **Lienzo**
 Está en `LienzoPhone/` (proyecto `LienzoPhone.xcodeproj`) y comparte con la de Mac el código de
 Wallhaven (`Sources/Lienzo/Shared/`).
 
-- **Explorar Wallhaven** en vertical (listos para el iPhone) o en horizontal 4K (para recortar).
+- **Cinco fuentes**: Wallhaven, Reddit (r/iphonewallpapers, r/Amoledbackgrounds, r/EarthPorn, r/SpacePorn…)
+  y Picsum funcionan sin clave; Unsplash y Pexels piden una API key gratuita (se guarda en el Llavero).
+  Todas en vertical (listos para el iPhone) u horizontal (para recortar), con temas rápidos.
 - **Recorte inteligente**: Vision busca caras o la zona más llamativa y centra el encuadre ahí,
   con el sujeto un poco por debajo del centro para dejar sitio al reloj.
 - **Editor con vista previa realista**: la forma de tu pantalla con la Isla Dinámica, el reloj de la

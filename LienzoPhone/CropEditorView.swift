@@ -30,7 +30,11 @@ struct CropEditorView: View {
     @Environment(\.dismiss) private var dismiss
     let editable: EditableImage
 
+    /// Imagen completa: es la que se recorta al guardar.
     @State private var image: CGImage
+    /// Copia más ligera para pintar la vista previa mientras arrastras: mover una textura
+    /// de 6000 px en cada fotograma no aporta nada en una pantalla de este tamaño.
+    @State private var displayImage: CGImage
     @State private var isFullQuality: Bool
     @State private var progress: Double = 0
     @State private var loadFailed = false
@@ -44,6 +48,7 @@ struct CropEditorView: View {
     init(editable: EditableImage) {
         self.editable = editable
         _image = State(initialValue: editable.preview)
+        _displayImage = State(initialValue: editable.preview)
         _isFullQuality = State(initialValue: editable.loadFull == nil)
     }
 
@@ -118,7 +123,7 @@ struct CropEditorView: View {
         return Color.black
             .frame(width: size.width, height: size.height)
             .overlay(alignment: .topLeading) {
-                Image(decorative: image, scale: 1)
+                Image(decorative: displayImage, scale: 1)
                     .resizable()
                     .interpolation(.high)
                     .frame(width: imageSize.width * scale, height: imageSize.height * scale)
@@ -215,6 +220,9 @@ struct CropEditorView: View {
             let full = try await loadFull { value in
                 Task { @MainActor in progress = value }
             }
+            let display = await Task.detached(priority: .userInitiated) {
+                SmartCrop.downscaled(full, maxPixel: 3072) ?? full
+            }.value
             let preview = image
             let sx = CGFloat(full.width) / CGFloat(preview.width)
             let sy = CGFloat(full.height) / CGFloat(preview.height)
@@ -225,6 +233,7 @@ struct CropEditorView: View {
             let rect = CGRect(x: crop.midX * sx - width / 2, y: crop.midY * sy - height / 2,
                               width: width, height: height)
             image = full
+            displayImage = display
             crop = SmartCrop.clamp(rect, to: fullSize)
             isFullQuality = true
         } catch {

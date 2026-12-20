@@ -122,7 +122,7 @@ final class PhoneState {
     }
 }
 
-/// Resultados de Wallhaven pensados para el iPhone.
+/// Exploración de fondos en varias fuentes, pensada para el iPhone.
 @MainActor
 @Observable
 final class PhoneExploreModel {
@@ -132,10 +132,10 @@ final class PhoneExploreModel {
         var title: String { self == .portrait ? "Verticales" : "Horizontales" }
     }
 
-    /// Temas rápidos: búsquedas en inglés, que es como etiqueta Wallhaven.
+    /// Temas rápidos: búsquedas en inglés, que es como etiquetan casi todas las fuentes.
     enum Topic: String, CaseIterable, Identifiable {
         case all, nature, landscape, space, city, minimal, abstract, dark, ocean, mountains,
-             cars, architecture, animals, games
+             forest, sunset, flowers, cars, architecture, animals, games
         var id: String { rawValue }
 
         var title: String {
@@ -150,6 +150,9 @@ final class PhoneExploreModel {
             case .dark: return "Oscuro"
             case .ocean: return "Mar"
             case .mountains: return "Montañas"
+            case .forest: return "Bosque"
+            case .sunset: return "Atardecer"
+            case .flowers: return "Flores"
             case .cars: return "Autos"
             case .architecture: return "Arquitectura"
             case .animals: return "Animales"
@@ -169,6 +172,9 @@ final class PhoneExploreModel {
             case .dark: return "moon"
             case .ocean: return "water.waves"
             case .mountains: return "mountain.2"
+            case .forest: return "tree"
+            case .sunset: return "sun.horizon"
+            case .flowers: return "camera.macro"
             case .cars: return "car"
             case .architecture: return "building.columns"
             case .animals: return "pawprint"
@@ -188,6 +194,9 @@ final class PhoneExploreModel {
             case .dark: return "dark"
             case .ocean: return "sea"
             case .mountains: return "mountains"
+            case .forest: return "forest"
+            case .sunset: return "sunset"
+            case .flowers: return "flowers"
             case .cars: return "car"
             case .architecture: return "architecture"
             case .animals: return "animals"
@@ -196,6 +205,7 @@ final class PhoneExploreModel {
         }
     }
 
+    var source: WallpaperSourceKind = .wallhaven
     var mode: Mode = .portrait
     var topic: Topic = .all
     var text = ""
@@ -203,93 +213,87 @@ final class PhoneExploreModel {
     /// En vertical, el top de Wallhaven es casi todo anime: por defecto lo dejamos fuera.
     var animePortrait = false
     var animeLandscape = true
+    var screenPixels = CGSize(width: 1179, height: 2556)
 
-    /// Si se incluye anime en el modo actual.
+    /// Si se incluye anime en el modo actual (solo Wallhaven).
     var includeAnime: Bool {
         get { mode == .portrait ? animePortrait : animeLandscape }
         set { if mode == .portrait { animePortrait = newValue } else { animeLandscape = newValue } }
     }
-    /// Tamaño de la pantalla en píxeles; los fondos verticales deben llegar al menos a esto
-    /// para verse nítidos.
-    var screenPixels = CGSize(width: 1179, height: 2556)
-    private(set) var items: [WallhavenItem] = []
+
+    private(set) var items: [RemoteWallpaper] = []
     private(set) var isLoading = false
-    var error: String?
+    private(set) var hasMore = true
+    var error: SourceError?
+    var otherError: String?
 
-    @ObservationIgnored private var page = 0
-    @ObservationIgnored private var lastPage = 1
-    @ObservationIgnored private var seed: String?
+    @ObservationIgnored private var cursor: String?
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var emptyPagesInARow = 0
 
-    private var query: WallhavenQuery {
-        var q = WallhavenQuery()
-        q.text = [text.trimmingCharacters(in: .whitespaces), topic.query]
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-        q.sorting = sorting
-        q.general = true
-        q.anime = includeAnime
-        q.people = false
-        switch mode {
-        case .portrait:
-            // Ya vienen en vertical: casi no hace falta recortar.
-            q.ratio = .portrait
-            // Al menos la resolución de la pantalla: así no hay que ampliarlos.
-            q.minResolutionOverride = "\(Int(screenPixels.width))x\(Int(screenPixels.height))"
-        case .landscape:
-            // Al recortar en vertical solo queda una parte: hace falta 4K para que no se vea borroso.
-            q.ratio = .landscape
-            q.minResolutionOverride = "3840x2160"
-        }
-        return q
+    private var request: SourceRequest {
+        SourceRequest(
+            orientation: mode == .portrait ? .portrait : .landscape,
+            query: source.supportsSearch
+                ? [text.trimmingCharacters(in: .whitespaces), topic.query].filter { !$0.isEmpty }.joined(separator: " ")
+                : "",
+            sorting: sorting,
+            includeAnime: includeAnime,
+            screenPixels: screenPixels,
+            apiKey: source.keyAccount.flatMap(Keychain.read)
+        )
     }
 
     func search() async {
         generation += 1
-        page = 0
-        lastPage = 1
-        seed = nil
+        cursor = nil
+        hasMore = true
+        emptyPagesInARow = 0
         items = []
-        await load(page: 1, generation: generation)
+        await load(generation: generation)
     }
 
     func loadMore() async {
-        guard page < lastPage, !isLoading else { return }
-        await load(page: page + 1, generation: generation)
+        guard hasMore, !isLoading else { return }
+        await load(generation: generation)
     }
 
-    private func load(page requested: Int, generation gen: Int) async {
+    private func load(generation gen: Int) async {
         isLoading = true
         error = nil
+        otherError = nil
         defer { if gen == generation { isLoading = false } }
         do {
-            let response = try await WallhavenClient.search(query, page: requested, seed: seed, apiKey: nil)
+            let page = try await WallpaperSources.fetch(source, request, cursor: cursor)
             guard gen == generation else { return }
             let known = Set(items.map(\.id))
-            items.append(contentsOf: response.data.filter { !known.contains($0.id) })
-            page = response.meta.currentPage
-            lastPage = response.meta.lastPage
-            seed = response.meta.seed ?? seed
+            let fresh = page.items.filter { !known.contains($0.id) }
+            items.append(contentsOf: fresh)
+            cursor = page.next
+            hasMore = page.next != nil
+            // Algunas fuentes devuelven páginas sin nada que encaje (p. ej. todo horizontal):
+            // seguimos buscando unas cuantas para no dejar la pantalla vacía.
+            emptyPagesInARow = fresh.isEmpty ? emptyPagesInARow + 1 : 0
+            if hasMore, items.count < 12, emptyPagesInARow < 4 {
+                isLoading = false
+                await load(generation: gen)
+            }
         } catch is CancellationError {
             return
+        } catch let e as SourceError {
+            if gen == generation { error = e }
         } catch {
-            if gen == generation { self.error = error.localizedDescription }
+            if gen == generation { otherError = error.localizedDescription }
         }
     }
 
-    /// Miniatura con la proporción real. Casi siempre sale de la caché, porque la
-    /// cuadrícula ya la mostró, así que el editor se abre al instante con ella.
-    func loadPreview(_ item: WallhavenItem) async throws -> CGImage {
-        guard let url = URL(string: item.thumbs.original) else { throw PhoneError.badImage }
-        let data = try await ImageDownloader.data(from: url)
-        return try await ImageDownloader.decode(data)
-    }
-
-    /// Imagen completa, con progreso. La decodificación va fuera del hilo principal
-    /// para que la interfaz no se congele.
-    func loadFullImage(_ item: WallhavenItem, progress: @escaping @Sendable (Double) -> Void) async throws -> CGImage {
-        guard let url = URL(string: item.path) else { throw PhoneError.badImage }
-        let data = try await ImageDownloader.data(from: url, progress: progress)
+    /// Imagen completa, con progreso. La decodificación va fuera del hilo principal.
+    func loadFullImage(_ item: RemoteWallpaper, progress: @escaping @Sendable (Double) -> Void) async throws -> CGImage {
+        if let ping = item.downloadPingURL {
+            // Unsplash pide registrar cada descarga; no hace falta esperar la respuesta.
+            Task.detached(priority: .background) { _ = try? await URLSession.shared.data(from: ping) }
+        }
+        let data = try await ImageDownloader.data(from: item.fullURL, progress: progress)
         return try await ImageDownloader.decode(data)
     }
 }

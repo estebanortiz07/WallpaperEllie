@@ -70,13 +70,8 @@ struct LibraryTab: View {
         Color.clear
             .aspectRatio(CGFloat(item.width) / CGFloat(max(item.height, 1)), contentMode: .fit)
             .overlay {
-                AsyncImage(url: PhoneLibraryStorage.fileURL(for: item)) { phase in
-                    if let image = phase.image {
-                        image.resizable().aspectRatio(contentMode: .fill)
-                    } else {
-                        Rectangle().fill(.quaternary)
-                    }
-                }
+                // Decodificada a tamaño de tarjeta (no los 1179×2556 del fondo) y en caché.
+                CachedImage(url: PhoneLibraryStorage.fileURL(for: item), maxPixel: 500)
             }
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))

@@ -5,6 +5,7 @@ struct ExploreTab: View {
     @State private var editing: EditableImage?
     @State private var loadingID: String?
     @State private var loadTask: Task<Void, Never>?
+    @State private var showSettings = false
 
     private let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
 
@@ -12,90 +13,140 @@ struct ExploreTab: View {
         @Bindable var model = state.explore
         NavigationStack {
             ScrollView {
-                VStack(spacing: 12) {
+                LazyVStack(spacing: 12, pinnedViews: []) {
                     Picker("Tipo", selection: $model.mode) {
                         ForEach(PhoneExploreModel.Mode.allCases) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.segmented)
 
-                    topicChips(model: model)
+                    chips(PhoneExploreModel.Topic.allCases.filter { _ in model.source.supportsSearch },
+                          selected: model.topic, title: \.title, icon: \.icon) { model.topic = $0 }
 
                     if model.mode == .landscape {
-                        Label("Solo en 4K o más: al recortar en vertical se usa una parte de la imagen.",
+                        Label("Solo imágenes grandes: al recortar en vertical se usa una parte.",
                               systemImage: "crop")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
 
-                    LazyVGrid(columns: columns, spacing: 10) {
-                        ForEach(model.items) { item in
-                            card(item, landscape: model.mode == .landscape)
-                                .onAppear {
-                                    if item.id == model.items.last?.id {
-                                        Task { await model.loadMore() }
-                                    }
-                                }
-                        }
-                    }
-
-                    if model.isLoading {
-                        ProgressView().padding()
-                    } else if let error = model.error {
-                        VStack(spacing: 8) {
-                            Text(error).font(.footnote).foregroundStyle(.secondary)
-                            Button("Reintentar") { reload() }
-                        }
-                        .padding()
-                    }
+                    grid(model: model)
+                    footer(model: model)
                 }
                 .padding(.horizontal)
             }
-            .navigationTitle("Explorar")
-            .searchable(text: $model.text, prompt: "Paisaje, minimal, anime…")
+            .scrollDismissesKeyboard(.immediately)
+            .navigationTitle(model.source.title)
+            .searchable(text: $model.text, prompt: model.source.supportsSearch
+                        ? "Buscar en \(model.source.title)…" : "Picsum no admite búsqueda")
             .onSubmit(of: .search) { reload() }
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Picker("Orden", selection: $model.sorting) {
-                            ForEach(WallhavenQuery.Sorting.allCases) { Text($0.title).tag($0) }
+                ToolbarItem(placement: .topBarLeading) { sourceMenu(model: model) }
+                if model.source.supportsSorting {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu {
+                            Picker("Orden", selection: $model.sorting) {
+                                ForEach(WallhavenQuery.Sorting.allCases) { Text($0.title).tag($0) }
+                            }
+                            Toggle("Incluir anime", isOn: $model.includeAnime)
+                        } label: {
+                            Image(systemName: "line.3.horizontal.decrease.circle")
                         }
-                        Toggle("Incluir anime", isOn: $model.includeAnime)
-                    } label: {
-                        Image(systemName: "line.3.horizontal.decrease.circle")
                     }
                 }
             }
+            .onChange(of: model.source) { reload() }
             .onChange(of: model.mode) { reload() }
+            .onChange(of: model.topic) { reload() }
             .onChange(of: model.sorting) { reload() }
             .onChange(of: model.animePortrait) { reload() }
             .onChange(of: model.animeLandscape) { reload() }
-            .onChange(of: model.topic) { reload() }
             .refreshable { await model.search() }
             .task {
                 let pixels = ScreenSpec.current.pixelSize
                 if model.screenPixels != pixels { model.screenPixels = pixels }
-                if model.items.isEmpty { await model.search() }
+                if model.items.isEmpty && !model.isLoading { await model.search() }
             }
             .fullScreenCover(item: $editing) { editable in
                 CropEditorView(editable: editable)
                     .environment(state)
             }
+            .sheet(isPresented: $showSettings, onDismiss: reload) {
+                PhoneSettingsView()
+            }
         }
     }
 
-    private func topicChips(model: PhoneExploreModel) -> some View {
+    // MARK: - Partes
+
+    private func sourceMenu(model: PhoneExploreModel) -> some View {
+        Menu {
+            Picker("Fuente", selection: Binding(get: { model.source }, set: { model.source = $0 })) {
+                ForEach(WallpaperSourceKind.allCases) { source in
+                    Label(source.keyAccount == nil ? source.title : "\(source.title) (con clave)",
+                          systemImage: source.icon)
+                        .tag(source)
+                }
+            }
+            Divider()
+            Button("Claves de API…", systemImage: "key") { showSettings = true }
+        } label: {
+            Label("Fuente", systemImage: model.source.icon)
+        }
+    }
+
+    private func grid(model: PhoneExploreModel) -> some View {
+        LazyVGrid(columns: columns, spacing: 10) {
+            ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
+                card(item, landscape: model.mode == .landscape)
+                    .onAppear { itemAppeared(index, model: model) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func footer(model: PhoneExploreModel) -> some View {
+        if model.isLoading {
+            ProgressView().padding()
+        } else if let error = model.error {
+            ContentUnavailableView {
+                Label(model.source.title, systemImage: model.source.icon)
+            } description: {
+                Text(error.errorDescription ?? "")
+            } actions: {
+                if case .missingKey = error {
+                    Button("Añadir API key") { showSettings = true }.buttonStyle(.borderedProminent)
+                } else if case .unauthorized = error {
+                    Button("Revisar API key") { showSettings = true }.buttonStyle(.borderedProminent)
+                } else {
+                    Button("Reintentar") { reload() }
+                }
+            }
+        } else if let error = model.otherError {
+            VStack(spacing: 8) {
+                Text(error).font(.footnote).foregroundStyle(.secondary)
+                Button("Reintentar") { reload() }
+            }
+            .padding()
+        } else if model.items.isEmpty {
+            ContentUnavailableView("Sin resultados", systemImage: "magnifyingglass",
+                                   description: Text("Prueba otro tema u otra fuente."))
+        }
+    }
+
+    private func chips<T: Identifiable & Equatable>(_ values: [T], selected: T, title: KeyPath<T, String>,
+                                                     icon: KeyPath<T, String>, select: @escaping (T) -> Void) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(PhoneExploreModel.Topic.allCases) { topic in
-                    let selected = model.topic == topic
-                    Button { model.topic = topic } label: {
-                        Label(topic.title, systemImage: topic.icon)
+                ForEach(values) { value in
+                    let isSelected = value == selected
+                    Button { select(value) } label: {
+                        Label(value[keyPath: title], systemImage: value[keyPath: icon])
                             .font(.subheadline.weight(.medium))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 7)
-                            .foregroundStyle(selected ? Color.white : Color.primary)
-                            .background(selected ? Color.accentColor : Color.secondary.opacity(0.15), in: Capsule())
+                            .foregroundStyle(isSelected ? Color.white : Color.primary)
+                            .background(isSelected ? Color.accentColor : Color.secondary.opacity(0.15), in: Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -104,29 +155,24 @@ struct ExploreTab: View {
         .scrollClipDisabled()
     }
 
-    private func card(_ item: WallhavenItem, landscape: Bool) -> some View {
+    private func card(_ item: RemoteWallpaper, landscape: Bool) -> some View {
         Button { open(item) } label: {
             Color.clear
                 .aspectRatio(landscape ? 16 / 10 : 9 / 16, contentMode: .fit)
-                .overlay {
-                    // `original` conserva la proporción de la imagen; `large` es un recorte
-                    // horizontal del centro y deforma los fondos verticales.
-                    AsyncImage(url: URL(string: item.thumbs.original)) { phase in
-                        if let image = phase.image {
-                            image.resizable().aspectRatio(contentMode: .fill)
-                        } else {
-                            Rectangle().fill(.quaternary)
+                .overlay { CachedImage(url: item.thumbURL) }
+                .overlay(alignment: .bottomLeading) {
+                    HStack(spacing: 4) {
+                        Text(item.resolutionText).monospacedDigit()
+                        if let author = item.author {
+                            Text("· \(author)").lineLimit(1)
                         }
                     }
-                }
-                .overlay(alignment: .bottomLeading) {
-                    Text(item.resolution)
-                        .font(.caption2.monospacedDigit().weight(.medium))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(.black.opacity(0.5), in: Capsule())
-                        .padding(6)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(.black.opacity(0.5), in: Capsule())
+                    .padding(6)
                 }
                 .overlay {
                     if loadingID == item.id {
@@ -144,32 +190,109 @@ struct ExploreTab: View {
         .buttonStyle(.plain)
     }
 
-    /// Descarga la imagen completa y abre el editor. Si tocas otra mientras tanto,
-    /// se cancela la anterior y se abre la nueva.
-    private func open(_ item: WallhavenItem) {
+    // MARK: - Acciones
+
+    /// Precarga miniaturas por delante del scroll y pide la siguiente página con antelación.
+    private func itemAppeared(_ index: Int, model: PhoneExploreModel) {
+        let ahead = model.items.dropFirst(index + 1).prefix(10).map(\.thumbURL)
+        ThumbnailCache.shared.prefetch(Array(ahead))
+        if index >= model.items.count - 8 {
+            Task { await model.loadMore() }
+        }
+    }
+
+    /// Abre el editor al instante con la miniatura (ya en memoria) y descarga la imagen
+    /// completa mientras tanto. Si tocas otra, se cancela la anterior.
+    private func open(_ item: RemoteWallpaper) {
         loadTask?.cancel()
         loadingID = item.id
         let model = state.explore
         loadTask = Task {
-            do {
-                // La miniatura ya está en caché: el editor se abre al instante con ella
-                // y la imagen completa se descarga mientras ajustas el encuadre.
-                let preview = try await model.loadPreview(item)
-                guard !Task.isCancelled else { return }
-                loadingID = nil
-                editing = EditableImage(preview: preview, title: "Wallhaven \(item.id)", sourceURL: item.url) { progress in
-                    try await model.loadFullImage(item, progress: progress)
+            guard let preview = await ThumbnailCache.shared.image(for: item.thumbURL)?.cgImage else {
+                if !Task.isCancelled {
+                    loadingID = nil
+                    state.errorMessage = "No se pudo cargar la vista previa."
                 }
-            } catch {
-                guard !Task.isCancelled, !(error is CancellationError),
-                      (error as? URLError)?.code != .cancelled else { return }
-                loadingID = nil
-                state.errorMessage = "No se pudo descargar: \(error.localizedDescription)"
+                return
+            }
+            guard !Task.isCancelled else { return }
+            loadingID = nil
+            let title = item.author.map { "\(item.source.title) · \($0)" } ?? item.source.title
+            editing = EditableImage(preview: preview, title: title, sourceURL: item.pageURL?.absoluteString) { progress in
+                try await model.loadFullImage(item, progress: progress)
             }
         }
     }
 
     private func reload() {
         Task { await state.explore.search() }
+    }
+}
+
+/// Claves de las fuentes que las necesitan. Se guardan en el Llavero del iPhone.
+struct PhoneSettingsView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var keys: [WallpaperSourceKind: String] = [:]
+
+    private var keyed: [WallpaperSourceKind] { WallpaperSourceKind.allCases.filter { $0.keyAccount != nil } }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                ForEach(keyed) { source in
+                    Section {
+                        SecureField("API key de \(source.title)", text: Binding(
+                            get: { keys[source] ?? "" },
+                            set: { keys[source] = $0 }
+                        ))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        if let url = source.signupURL {
+                            Link("Conseguir una clave gratuita", destination: url)
+                        }
+                    } header: {
+                        Label(source.title, systemImage: source.icon)
+                    } footer: {
+                        Text(footer(for: source))
+                    }
+                }
+                Section {
+                    Text("Wallhaven, Reddit y Picsum funcionan sin clave.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Fuentes")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Guardar") {
+                        for source in keyed {
+                            if let account = source.keyAccount {
+                                Keychain.write((keys[source] ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                                               for: account)
+                            }
+                        }
+                        dismiss()
+                    }
+                }
+            }
+            .onAppear {
+                for source in keyed {
+                    if let account = source.keyAccount { keys[source] = Keychain.read(account) ?? "" }
+                }
+            }
+        }
+    }
+
+    private func footer(for source: WallpaperSourceKind) -> String {
+        switch source {
+        case .unsplash:
+            return "Crea una app en Unsplash Developers y copia su «Access Key». La clave de prueba permite 50 búsquedas por hora."
+        case .pexels:
+            return "Regístrate en Pexels API y copia tu clave. Permite 200 búsquedas por hora."
+        default:
+            return ""
+        }
     }
 }
