@@ -79,6 +79,7 @@ struct LibraryTab: View {
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     private func importPicked() {

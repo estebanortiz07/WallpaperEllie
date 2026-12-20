@@ -136,6 +136,9 @@ final class PhoneExploreModel {
     var text = ""
     var sorting: WallhavenQuery.Sorting = .toplist
     var anime = true
+    /// Tamaño de la pantalla en píxeles; los fondos verticales deben llegar al menos a esto
+    /// para verse nítidos.
+    var screenPixels = CGSize(width: 1179, height: 2556)
     private(set) var items: [WallhavenItem] = []
     private(set) var isLoading = false
     var error: String?
@@ -156,7 +159,8 @@ final class PhoneExploreModel {
         case .portrait:
             // Ya vienen en vertical: casi no hace falta recortar.
             q.ratio = .portrait
-            q.minResolutionOverride = "1080x1920"
+            // Al menos la resolución de la pantalla: así no hay que ampliarlos.
+            q.minResolutionOverride = "\(Int(screenPixels.width))x\(Int(screenPixels.height))"
         case .landscape:
             // Al recortar en vertical solo queda una parte: hace falta 4K para que no se vea borroso.
             q.ratio = .landscape

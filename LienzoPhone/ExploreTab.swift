@@ -4,6 +4,7 @@ struct ExploreTab: View {
     @Environment(PhoneState.self) private var state
     @State private var editing: EditableImage?
     @State private var loadingID: String?
+    @State private var loadTask: Task<Void, Never>?
 
     private let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
 
@@ -67,7 +68,11 @@ struct ExploreTab: View {
             .onChange(of: model.sorting) { reload() }
             .onChange(of: model.anime) { reload() }
             .refreshable { await model.search() }
-            .task { if model.items.isEmpty { await model.search() } }
+            .task {
+                let pixels = ScreenSpec.current.pixelSize
+                if model.screenPixels != pixels { model.screenPixels = pixels }
+                if model.items.isEmpty { await model.search() }
+            }
             .fullScreenCover(item: $editing) { editable in
                 CropEditorView(editable: editable)
                     .environment(state)
@@ -80,7 +85,9 @@ struct ExploreTab: View {
             Color.clear
                 .aspectRatio(landscape ? 16 / 10 : 9 / 16, contentMode: .fit)
                 .overlay {
-                    AsyncImage(url: URL(string: item.thumbs.large)) { phase in
+                    // `original` conserva la proporción de la imagen; `large` es un recorte
+                    // horizontal del centro y deforma los fondos verticales.
+                    AsyncImage(url: URL(string: item.thumbs.original)) { phase in
                         if let image = phase.image {
                             image.resizable().aspectRatio(contentMode: .fill)
                         } else {
@@ -106,19 +113,28 @@ struct ExploreTab: View {
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                // La imagen se desborda de la tarjeta aunque se vea recortada: limitamos también
+                // la zona tocable para que el toque no caiga en la tarjeta vecina.
+                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
-        .disabled(loadingID != nil)
     }
 
+    /// Descarga la imagen completa y abre el editor. Si tocas otra mientras tanto,
+    /// se cancela la anterior y se abre la nueva.
     private func open(_ item: WallhavenItem) {
+        loadTask?.cancel()
         loadingID = item.id
-        Task {
-            defer { loadingID = nil }
+        loadTask = Task {
             do {
                 let image = try await state.explore.loadFullImage(item)
+                guard !Task.isCancelled else { return }
+                loadingID = nil
                 editing = EditableImage(image: image, title: "Wallhaven \(item.id)", sourceURL: item.url)
             } catch {
+                guard !Task.isCancelled, !(error is CancellationError),
+                      (error as? URLError)?.code != .cancelled else { return }
+                loadingID = nil
                 state.errorMessage = "No se pudo descargar: \(error.localizedDescription)"
             }
         }
