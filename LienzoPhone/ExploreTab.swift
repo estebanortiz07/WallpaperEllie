@@ -5,40 +5,52 @@ struct ExploreTab: View {
     @State private var editing: EditableImage?
     @State private var loadingID: String?
     @State private var loadTask: Task<Void, Never>?
-
-    private let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+    @State private var screenAspect: CGFloat = 1179.0 / 2556.0
 
     var body: some View {
         @Bindable var model = state.explore
         NavigationStack {
-            Group {
-                if model.source == .xtrafondos {
-                    XtrafondosBrowserView(browser: state.xtrafondos)
-                        .navigationBarTitleDisplayMode(.inline)
-                } else {
-                    wallhaven(model: model)
+            ScrollView {
+                LazyVStack(spacing: 12, pinnedViews: []) {
+                    Picker("Vista", selection: $model.style) {
+                        ForEach(PhoneExploreModel.Style.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+
+                    chips(PhoneExploreModel.Topic.allCases, selected: model.topic,
+                          title: \.title, icon: \.icon) { model.topic = $0 }
+
+                    grid(model: model)
+                    footer(model: model)
                 }
+                .padding(.horizontal)
             }
-            .navigationTitle(model.source.title)
+            .scrollDismissesKeyboard(.immediately)
+            .navigationTitle("Wallhaven")
+            .searchable(text: $model.text, prompt: "Buscar en Wallhaven…")
+            .onSubmit(of: .search) { reload() }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { sourceMenu(model: model) }
-                if model.source == .wallhaven {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Menu {
-                            Picker("Orden", selection: $model.sorting) {
-                                ForEach(WallhavenQuery.Sorting.allCases) { Text($0.title).tag($0) }
-                            }
-                            Toggle("Incluir anime", isOn: $model.includeAnime)
-                        } label: {
-                            Image(systemName: "line.3.horizontal.decrease.circle")
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Picker("Orden", selection: $model.sorting) {
+                            ForEach(WallhavenQuery.Sorting.allCases) { Text($0.title).tag($0) }
                         }
+                        Toggle("Incluir anime", isOn: $model.includeAnime)
+                    } label: {
+                        Image(systemName: "line.3.horizontal.decrease.circle")
                     }
                 }
             }
-            .onAppear {
-                // El navegador de Xtrafondos manda aquí el fondo elegido.
-                state.xtrafondos.onPicked = { editable in editing = editable }
-                state.xtrafondos.onError = { message in state.errorMessage = message }
+            .onChange(of: model.topic) { reload() }
+            .onChange(of: model.sorting) { reload() }
+            .onChange(of: model.includeAnime) { reload() }
+            .refreshable { await model.search() }
+            .task {
+                let screen = ScreenSpec.current
+                screenAspect = screen.aspect
+                PhonePreviews.shared.aspect = screen.aspect
+                if model.screenPixels != screen.pixelSize { model.screenPixels = screen.pixelSize }
+                if model.items.isEmpty && !model.isLoading { await model.search() }
             }
             .fullScreenCover(item: $editing) { editable in
                 CropEditorView(editable: editable)
@@ -49,64 +61,13 @@ struct ExploreTab: View {
 
     // MARK: - Partes
 
-    private func wallhaven(model: PhoneExploreModel) -> some View {
-        @Bindable var bindable = model
-        return ScrollView {
-            LazyVStack(spacing: 12, pinnedViews: []) {
-                Picker("Tipo", selection: $bindable.mode) {
-                    ForEach(PhoneExploreModel.Mode.allCases) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
-
-                chips(PhoneExploreModel.Topic.allCases, selected: model.topic,
-                      title: \.title, icon: \.icon) { model.topic = $0 }
-
-                if model.mode == .landscape {
-                    Label("Solo imágenes grandes: al recortar en vertical se usa una parte.",
-                          systemImage: "crop")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                grid(model: model)
-                footer(model: model)
-            }
-            .padding(.horizontal)
-        }
-        .scrollDismissesKeyboard(.immediately)
-        .searchable(text: $bindable.text, prompt: "Buscar en Wallhaven…")
-        .onSubmit(of: .search) { reload() }
-        .onChange(of: model.mode) { reload() }
-        .onChange(of: model.topic) { reload() }
-        .onChange(of: model.portraitSorting) { reload() }
-        .onChange(of: model.landscapeSorting) { reload() }
-        .onChange(of: model.animePortrait) { reload() }
-        .onChange(of: model.animeLandscape) { reload() }
-        .refreshable { await model.search() }
-        .task {
-            let pixels = ScreenSpec.current.pixelSize
-            if model.screenPixels != pixels { model.screenPixels = pixels }
-            if model.items.isEmpty && !model.isLoading { await model.search() }
-        }
-    }
-
-    private func sourceMenu(model: PhoneExploreModel) -> some View {
-        Menu {
-            Picker("Fuente", selection: Binding(get: { model.source }, set: { model.source = $0 })) {
-                ForEach(WallpaperSourceKind.allCases) { source in
-                    Label(source.title, systemImage: source.icon).tag(source)
-                }
-            }
-        } label: {
-            Label("Fuente", systemImage: model.source.icon)
-        }
-    }
-
+    /// En vista celular, tres columnas de tarjetas con forma de pantalla; en original, dos de fotos.
     private func grid(model: PhoneExploreModel) -> some View {
-        LazyVGrid(columns: columns, spacing: 10) {
+        let phone = model.style == .phone
+        let columns = Array(repeating: GridItem(.flexible(), spacing: phone ? 8 : 10), count: phone ? 3 : 2)
+        return LazyVGrid(columns: columns, spacing: phone ? 8 : 10) {
             ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
-                card(item, landscape: model.mode == .landscape)
+                card(item, phone: phone)
                     .onAppear { itemAppeared(index, model: model) }
             }
         }
@@ -149,24 +110,29 @@ struct ExploreTab: View {
         .scrollClipDisabled()
     }
 
-    private func card(_ item: RemoteWallpaper, landscape: Bool) -> some View {
-        Button { open(item) } label: {
+    private func card(_ item: RemoteWallpaper, phone: Bool) -> some View {
+        let radius: CGFloat = phone ? 14 : 12
+        return Button { open(item) } label: {
             Color.clear
-                .aspectRatio(landscape ? 16 / 10 : 9 / 16, contentMode: .fit)
-                .overlay { CachedImage(url: item.thumbURL) }
-                .overlay(alignment: .bottomLeading) {
-                    HStack(spacing: 4) {
-                        Text(item.resolutionText).monospacedDigit()
-                        if let author = item.author {
-                            Text("· \(author)").lineLimit(1)
-                        }
+                .aspectRatio(phone ? screenAspect : 16 / 10, contentMode: .fit)
+                .overlay {
+                    if phone {
+                        PhonePreviewImage(item: item)
+                    } else {
+                        CachedImage(url: item.thumbURL)
                     }
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background(.black.opacity(0.5), in: Capsule())
-                    .padding(6)
+                }
+                .overlay(alignment: .bottomLeading) {
+                    if !phone {
+                        Text(item.resolutionText)
+                            .monospacedDigit()
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(.black.opacity(0.5), in: Capsule())
+                            .padding(6)
+                    }
                 }
                 .overlay {
                     if loadingID == item.id {
@@ -176,10 +142,10 @@ struct ExploreTab: View {
                         }
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
                 // La imagen se desborda de la tarjeta aunque se vea recortada: limitamos también
                 // la zona tocable para que el toque no caiga en la tarjeta vecina.
-                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -211,7 +177,7 @@ struct ExploreTab: View {
             }
             guard !Task.isCancelled else { return }
             loadingID = nil
-            let title = item.author.map { "\(item.source.title) · \($0)" } ?? item.source.title
+            let title = "Wallhaven"
             editing = EditableImage(preview: preview, title: title, sourceURL: item.pageURL?.absoluteString) { progress in
                 try await model.loadFullImage(item, progress: progress)
             }

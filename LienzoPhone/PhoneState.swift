@@ -61,8 +61,6 @@ enum PhoneError: LocalizedError {
 @Observable
 final class PhoneState {
     let explore = PhoneExploreModel()
-    /// Se crea una sola vez para que el navegador conserve la página y el historial.
-    let xtrafondos = XtrafondosBrowser()
     private(set) var items: [SavedWallpaper] = PhoneLibraryStorage.load()
     var toast: String?
     var errorMessage: String?
@@ -128,10 +126,14 @@ final class PhoneState {
 @MainActor
 @Observable
 final class PhoneExploreModel {
-    enum Mode: String, CaseIterable, Identifiable {
-        case portrait, landscape
+    /// Cómo se ven los fondos en la cuadrícula.
+    enum Style: String, CaseIterable, Identifiable {
+        /// Ya recortados como la pantalla del iPhone, con el mismo recorte inteligente del editor.
+        case phone
+        /// La imagen horizontal completa.
+        case original
         var id: String { rawValue }
-        var title: String { self == .portrait ? "Verticales" : "Horizontales" }
+        var title: String { self == .phone ? "Vista celular" : "Original" }
     }
 
     /// Temas rápidos: búsquedas en inglés, que es como etiquetan casi todas las fuentes.
@@ -207,29 +209,13 @@ final class PhoneExploreModel {
         }
     }
 
-    var source: WallpaperSourceKind = .wallhaven
-    var mode: Mode = .portrait
+    var style: Style = .phone
     var topic: Topic = .all
     var text = ""
-    /// En vertical, «Más favoritos» da miles de fondos (sin anime, ~6.800); el top del mes, una docena.
-    var portraitSorting: WallhavenQuery.Sorting = .favorites
-    var landscapeSorting: WallhavenQuery.Sorting = .toplist
-    /// En vertical, el top de Wallhaven es casi todo anime: por defecto lo dejamos fuera.
-    var animePortrait = false
-    var animeLandscape = true
+    var sorting: WallhavenQuery.Sorting = .toplist
+    /// Sin anime por defecto: en el top hay mucho y repite el mismo estilo.
+    var includeAnime = false
     var screenPixels = CGSize(width: 1179, height: 2556)
-
-    /// Orden del modo actual.
-    var sorting: WallhavenQuery.Sorting {
-        get { mode == .portrait ? portraitSorting : landscapeSorting }
-        set { if mode == .portrait { portraitSorting = newValue } else { landscapeSorting = newValue } }
-    }
-
-    /// Si se incluye anime en el modo actual.
-    var includeAnime: Bool {
-        get { mode == .portrait ? animePortrait : animeLandscape }
-        set { if mode == .portrait { animePortrait = newValue } else { animeLandscape = newValue } }
-    }
 
     private(set) var items: [RemoteWallpaper] = []
     private(set) var isLoading = false
@@ -242,7 +228,6 @@ final class PhoneExploreModel {
 
     private var request: SourceRequest {
         SourceRequest(
-            orientation: mode == .portrait ? .portrait : .landscape,
             query: [text.trimmingCharacters(in: .whitespaces), topic.query].filter { !$0.isEmpty }.joined(separator: " "),
             sorting: sorting,
             includeAnime: includeAnime,
@@ -276,8 +261,8 @@ final class PhoneExploreModel {
             items.append(contentsOf: fresh)
             cursor = page.next
             hasMore = page.next != nil
-            // Algunas fuentes devuelven páginas sin nada que encaje (p. ej. todo horizontal):
-            // seguimos buscando unas cuantas para no dejar la pantalla vacía.
+            // Si una página no trae nada que encaje, seguimos con unas cuantas más
+            // para no dejar la pantalla vacía.
             emptyPagesInARow = fresh.isEmpty ? emptyPagesInARow + 1 : 0
             if hasMore, items.count < 12, emptyPagesInARow < 4 {
                 isLoading = false
@@ -302,9 +287,13 @@ final class PhoneExploreModel {
 // MARK: - Descargas
 
 enum ImageDownloader {
-    static func data(from url: URL, progress: (@Sendable (Double) -> Void)? = nil) async throws -> Data {
+    /// `allowLowDataMode: false` = no descargar si el iPhone está en Modo de datos reducidos
+    /// (se usa para lo que es solo de adorno, como las vistas previas nítidas).
+    static func data(from url: URL, progress: (@Sendable (Double) -> Void)? = nil,
+                     allowLowDataMode: Bool = true) async throws -> Data {
         var request = URLRequest(url: url)
         request.setValue("Lienzo/1.0", forHTTPHeaderField: "User-Agent")
+        request.allowsConstrainedNetworkAccess = allowLowDataMode
         let delegate = progress.map(ProgressDelegate.init)
         let (data, response) = try await URLSession.shared.data(for: request, delegate: delegate)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {

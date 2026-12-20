@@ -45,14 +45,12 @@ Para desarrollar con Xcode: `open Package.swift` y ejecuta el esquema **Lienzo**
 Está en `LienzoPhone/` (proyecto `LienzoPhone.xcodeproj`) y comparte con la de Mac el código de
 Wallhaven (`Sources/Lienzo/Shared/`).
 
-- **Wallhaven** con cuadrícula propia, en vertical u horizontal y con temas rápidos. En vertical el orden
-  por defecto es «Más favoritos» (miles de fondos); en horizontal, el top del mes.
-- **Sin anime**: al desactivar «Incluir anime» también se excluyen etiquetas como anime, manga o waifu,
-  porque la categoría general de Wallhaven tiene mucho dibujo de ese estilo.
-- **Xtrafondos** como navegador dentro de la app: su web no tiene API y bloquea a los programas con la
-  verificación de Cloudflare, así que se navega tal cual (categorías, Vertical/Horizontal) y en cada fondo
-  «Usar este fondo», o su propio botón de descarga, lo manda al editor.
-  Todas en vertical (listos para el iPhone) u horizontal (para recortar), con temas rápidos.
+- **Wallhaven, solo fondos horizontales en 4K o más** (los verticales de Wallhaven son casi todos el mismo
+  estilo de ilustración). Temas rápidos, búsqueda, orden y anime desactivado por defecto.
+- **Vista celular** (por defecto): cada fondo se ve ya recortado como la pantalla del iPhone, con el mismo
+  recorte inteligente del editor. Primero sale desde la miniatura y, en las tarjetas que ves, se cambia por el
+  recorte desde la imagen completa (unos 6 MB cada una; con el Modo de datos reducidos no se descarga).
+  **Original** muestra la imagen horizontal completa.
 - **Recorte inteligente**: Vision busca caras o la zona más llamativa y centra el encuadre ahí,
   con el sujeto un poco por debajo del centro para dejar sitio al reloj.
 - **Editor con vista previa realista**: la forma de tu pantalla con la Isla Dinámica, el reloj de la
