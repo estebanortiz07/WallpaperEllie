@@ -5,50 +5,28 @@ struct ExploreTab: View {
     @State private var editing: EditableImage?
     @State private var loadingID: String?
     @State private var loadTask: Task<Void, Never>?
-    @State private var showSettings = false
 
     private let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
 
     var body: some View {
         @Bindable var model = state.explore
         NavigationStack {
-            ScrollView {
-                LazyVStack(spacing: 12, pinnedViews: []) {
-                    Picker("Tipo", selection: $model.mode) {
-                        ForEach(PhoneExploreModel.Mode.allCases) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-
-                    chips(PhoneExploreModel.Topic.allCases.filter { _ in model.source.supportsSearch },
-                          selected: model.topic, title: \.title, icon: \.icon) { model.topic = $0 }
-
-                    if model.mode == .landscape {
-                        Label("Solo imágenes grandes: al recortar en vertical se usa una parte.",
-                              systemImage: "crop")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-
-                    grid(model: model)
-                    footer(model: model)
+            Group {
+                if model.source == .xtrafondos {
+                    XtrafondosBrowserView(browser: state.xtrafondos)
+                        .navigationBarTitleDisplayMode(.inline)
+                } else {
+                    wallhaven(model: model)
                 }
-                .padding(.horizontal)
             }
-            .scrollDismissesKeyboard(.immediately)
             .navigationTitle(model.source.title)
-            .searchable(text: $model.text, prompt: model.source.supportsSearch
-                        ? "Buscar en \(model.source.title)…" : "\(model.source.title) no admite búsqueda")
-            .onSubmit(of: .search) { reload() }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { sourceMenu(model: model) }
-                if model.source.supportsAnimeFilter {
+                if model.source == .wallhaven {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
-                            if model.source.supportsSorting {
-                                Picker("Orden", selection: $model.sorting) {
-                                    ForEach(WallhavenQuery.Sorting.allCases) { Text($0.title).tag($0) }
-                                }
+                            Picker("Orden", selection: $model.sorting) {
+                                ForEach(WallhavenQuery.Sorting.allCases) { Text($0.title).tag($0) }
                             }
                             Toggle("Incluir anime", isOn: $model.includeAnime)
                         } label: {
@@ -57,49 +35,72 @@ struct ExploreTab: View {
                     }
                 }
             }
-            .onChange(of: model.source) { reload() }
-            .onChange(of: model.mode) { reload() }
-            .onChange(of: model.topic) { reload() }
-            .onChange(of: model.sorting) { reload() }
-            .onChange(of: model.animePortrait) { reload() }
-            .onChange(of: model.animeLandscape) { reload() }
-            .refreshable { await model.search() }
-            .task {
-                let pixels = ScreenSpec.current.pixelSize
-                if model.screenPixels != pixels { model.screenPixels = pixels }
-                if model.items.isEmpty && !model.isLoading { await model.search() }
+            .onAppear {
+                // El navegador de Xtrafondos manda aquí el fondo elegido.
+                state.xtrafondos.onPicked = { editable in editing = editable }
+                state.xtrafondos.onError = { message in state.errorMessage = message }
             }
             .fullScreenCover(item: $editing) { editable in
                 CropEditorView(editable: editable)
                     .environment(state)
-            }
-            .sheet(isPresented: $showSettings, onDismiss: reload) {
-                PhoneSettingsView()
             }
         }
     }
 
     // MARK: - Partes
 
+    private func wallhaven(model: PhoneExploreModel) -> some View {
+        @Bindable var bindable = model
+        return ScrollView {
+            LazyVStack(spacing: 12, pinnedViews: []) {
+                Picker("Tipo", selection: $bindable.mode) {
+                    ForEach(PhoneExploreModel.Mode.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+
+                chips(PhoneExploreModel.Topic.allCases, selected: model.topic,
+                      title: \.title, icon: \.icon) { model.topic = $0 }
+
+                if model.mode == .landscape {
+                    Label("Solo imágenes grandes: al recortar en vertical se usa una parte.",
+                          systemImage: "crop")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                grid(model: model)
+                footer(model: model)
+            }
+            .padding(.horizontal)
+        }
+        .scrollDismissesKeyboard(.immediately)
+        .searchable(text: $bindable.text, prompt: "Buscar en Wallhaven…")
+        .onSubmit(of: .search) { reload() }
+        .onChange(of: model.mode) { reload() }
+        .onChange(of: model.topic) { reload() }
+        .onChange(of: model.portraitSorting) { reload() }
+        .onChange(of: model.landscapeSorting) { reload() }
+        .onChange(of: model.animePortrait) { reload() }
+        .onChange(of: model.animeLandscape) { reload() }
+        .refreshable { await model.search() }
+        .task {
+            let pixels = ScreenSpec.current.pixelSize
+            if model.screenPixels != pixels { model.screenPixels = pixels }
+            if model.items.isEmpty && !model.isLoading { await model.search() }
+        }
+    }
+
     private func sourceMenu(model: PhoneExploreModel) -> some View {
         Menu {
             Picker("Fuente", selection: Binding(get: { model.source }, set: { model.source = $0 })) {
                 ForEach(WallpaperSourceKind.allCases) { source in
-                    Label(menuTitle(source), systemImage: source.icon)
-                        .tag(source)
+                    Label(source.title, systemImage: source.icon).tag(source)
                 }
             }
-            Divider()
-            Button("Claves y tableros…", systemImage: "key") { showSettings = true }
         } label: {
             Label("Fuente", systemImage: model.source.icon)
         }
-    }
-
-    private func menuTitle(_ source: WallpaperSourceKind) -> String {
-        if source == .pinterest { return "Pinterest (tus tableros)" }
-        if source == .mix { return "Todas las fuentes" }
-        return source.keyAccount == nil ? source.title : "\(source.title) (con clave)"
     }
 
     private func grid(model: PhoneExploreModel) -> some View {
@@ -116,33 +117,14 @@ struct ExploreTab: View {
         if model.isLoading {
             ProgressView().padding()
         } else if let error = model.error {
-            ContentUnavailableView {
-                Label(model.source.title, systemImage: model.source.icon)
-            } description: {
-                Text(error.errorDescription ?? "")
-            } actions: {
-                if case .missingKey = error {
-                    Button("Añadir API key") { showSettings = true }.buttonStyle(.borderedProminent)
-                } else if case .unauthorized = error {
-                    Button("Revisar API key") { showSettings = true }.buttonStyle(.borderedProminent)
-                } else if case .needsBoards = error {
-                    Button("Añadir tableros") { showSettings = true }.buttonStyle(.borderedProminent)
-                } else if case .boardsUnavailable = error {
-                    Button("Revisar tableros") { showSettings = true }.buttonStyle(.borderedProminent)
-                    Button("Reintentar") { reload() }
-                } else {
-                    Button("Reintentar") { reload() }
-                }
-            }
-        } else if let error = model.otherError {
             VStack(spacing: 8) {
-                Text(error).font(.footnote).foregroundStyle(.secondary)
+                Text(error).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 Button("Reintentar") { reload() }
             }
             .padding()
         } else if model.items.isEmpty {
             ContentUnavailableView("Sin resultados", systemImage: "magnifyingglass",
-                                   description: Text("Prueba otro tema u otra fuente."))
+                                   description: Text("Prueba otro tema u otro orden."))
         }
     }
 
@@ -238,135 +220,5 @@ struct ExploreTab: View {
 
     private func reload() {
         Task { await state.explore.search() }
-    }
-}
-
-/// Claves de las fuentes que las necesitan. Se guardan en el Llavero del iPhone.
-struct PhoneSettingsView: View {
-    @Environment(\.dismiss) private var dismiss
-    @State private var keys: [WallpaperSourceKind: String] = [:]
-    @State private var boards: [Pinterest.Board] = []
-    @State private var boardLink = ""
-    @State private var addingBoard = false
-    @State private var boardError: String?
-
-    private var keyed: [WallpaperSourceKind] { WallpaperSourceKind.allCases.filter { $0.keyAccount != nil } }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                ForEach(keyed) { source in
-                    Section {
-                        SecureField("API key de \(source.title)", text: Binding(
-                            get: { keys[source] ?? "" },
-                            set: { keys[source] = $0 }
-                        ))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        if let url = source.signupURL {
-                            Link("Conseguir una clave gratuita", destination: url)
-                        }
-                    } header: {
-                        Label(source.title, systemImage: source.icon)
-                    } footer: {
-                        Text(footer(for: source))
-                    }
-                }
-                pinterestSection
-                Section {
-                    Text("Wallhaven, Wikimedia, Reddit, Pinterest y Picsum funcionan sin clave. Unsplash y Pexels piden una clave gratuita, sin tarjeta ni mensualidad; cuando las guardes, también entran en «Todas las fuentes».")
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .navigationTitle("Fuentes")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Guardar") {
-                        Pinterest.savedBoards = boards
-                        for source in keyed {
-                            if let account = source.keyAccount {
-                                Keychain.write((keys[source] ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
-                                               for: account)
-                            }
-                        }
-                        dismiss()
-                    }
-                }
-            }
-            .onAppear {
-                boards = Pinterest.savedBoards
-                for source in keyed {
-                    if let account = source.keyAccount { keys[source] = Keychain.read(account) ?? "" }
-                }
-            }
-        }
-    }
-
-    private var pinterestSection: some View {
-        Section {
-            ForEach(boards) { board in
-                Link(destination: board.pageURL) {
-                    Label(board.title, systemImage: board.board == nil ? "person.crop.circle" : "square.grid.2x2")
-                        .foregroundStyle(.primary)
-                }
-            }
-            .onDelete {
-                boards.remove(atOffsets: $0)
-                Pinterest.savedBoards = boards
-            }
-
-            HStack {
-                TextField("Enlace de un tablero", text: $boardLink)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-                    .submitLabel(.done)
-                    .onSubmit(addBoard)
-                if addingBoard {
-                    ProgressView()
-                } else {
-                    Button("Añadir", action: addBoard)
-                        .disabled(boardLink.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-            }
-            if let boardError {
-                Text(boardError).font(.footnote).foregroundStyle(.red)
-            }
-        } header: {
-            Label("Tableros de Pinterest", systemImage: WallpaperSourceKind.pinterest.icon)
-        } footer: {
-            Text("En la app de Pinterest abre un tablero público de fondos, toca Compartir → Copiar enlace y pégalo aquí. También sirve el enlace de un perfil. Lienzo muestra los últimos pins de cada tablero, y solo los que tienen buena calidad.")
-        }
-    }
-
-    private func addBoard() {
-        let text = boardLink
-        guard !text.trimmingCharacters(in: .whitespaces).isEmpty, !addingBoard else { return }
-        addingBoard = true
-        boardError = nil
-        Task {
-            do {
-                let board = try await Pinterest.board(from: text)
-                if !boards.contains(board) { boards.append(board) }
-                Pinterest.savedBoards = boards
-                boardLink = ""
-            } catch {
-                boardError = error.localizedDescription
-            }
-            addingBoard = false
-        }
-    }
-
-    private func footer(for source: WallpaperSourceKind) -> String {
-        switch source {
-        case .unsplash:
-            return "Crea una app en Unsplash Developers y copia su «Access Key». La clave de prueba permite 50 búsquedas por hora."
-        case .pexels:
-            return "Regístrate en Pexels API y copia tu clave. Permite 200 búsquedas por hora."
-        default:
-            return ""
-        }
     }
 }

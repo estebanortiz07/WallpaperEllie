@@ -45,14 +45,13 @@ Para desarrollar con Xcode: `open Package.swift` y ejecuta el esquema **Lienzo**
 Está en `LienzoPhone/` (proyecto `LienzoPhone.xcodeproj`) y comparte con la de Mac el código de
 Wallhaven (`Sources/Lienzo/Shared/`).
 
-- **«Todas las fuentes»** (la opción por defecto): mezcla en una sola cuadrícula todo lo que puede responder.
-- **Siete fuentes**: Wallhaven, Wikimedia Commons (fotos destacadas y de calidad), Reddit (r/iphonewallpapers,
-  r/Amoledbackgrounds, r/EarthPorn, r/SpacePorn…), Pinterest y Picsum funcionan sin clave; Unsplash y Pexels
-  piden una API key gratuita (se guarda en el Llavero).
-- **Pinterest**: pega el enlace de tableros públicos (Compartir → Copiar enlace) en «Claves y tableros…».
-  Lienzo lee su feed RSS, busca la imagen original y solo muestra las que tienen buena resolución.
-- **Sin anime** (Wallhaven): al desactivar «Incluir anime» también se excluyen etiquetas como anime, manga
-  o waifu, porque la categoría general tiene mucho dibujo de ese estilo.
+- **Wallhaven** con cuadrícula propia, en vertical u horizontal y con temas rápidos. En vertical el orden
+  por defecto es «Más favoritos» (miles de fondos); en horizontal, el top del mes.
+- **Sin anime**: al desactivar «Incluir anime» también se excluyen etiquetas como anime, manga o waifu,
+  porque la categoría general de Wallhaven tiene mucho dibujo de ese estilo.
+- **Xtrafondos** como navegador dentro de la app: su web no tiene API y bloquea a los programas con la
+  verificación de Cloudflare, así que se navega tal cual (categorías, Vertical/Horizontal) y en cada fondo
+  «Usar este fondo», o su propio botón de descarga, lo manda al editor.
   Todas en vertical (listos para el iPhone) u horizontal (para recortar), con temas rápidos.
 - **Recorte inteligente**: Vision busca caras o la zona más llamativa y centra el encuadre ahí,
   con el sujeto un poco por debajo del centro para dejar sitio al reloj.
@@ -115,5 +114,5 @@ Sources/Lienzo/
 
 - Fondos *web* (HTML) con `WKWebView`, para los proyectos web de Wallpaper Engine.
 - Un fondo distinto por pantalla.
-- Más fuentes: Unsplash, Reddit (r/wallpapers), carpetas vigiladas o iCloud Drive.
+- Más fuentes: carpetas vigiladas o iCloud Drive.
 - Colecciones propias y sincronización entre Macs.

@@ -61,6 +61,8 @@ enum PhoneError: LocalizedError {
 @Observable
 final class PhoneState {
     let explore = PhoneExploreModel()
+    /// Se crea una sola vez para que el navegador conserve la página y el historial.
+    let xtrafondos = XtrafondosBrowser()
     private(set) var items: [SavedWallpaper] = PhoneLibraryStorage.load()
     var toast: String?
     var errorMessage: String?
@@ -205,18 +207,25 @@ final class PhoneExploreModel {
         }
     }
 
-    /// Por defecto, todas las fuentes mezcladas: es donde más variedad hay en vertical.
-    var source: WallpaperSourceKind = .mix
+    var source: WallpaperSourceKind = .wallhaven
     var mode: Mode = .portrait
     var topic: Topic = .all
     var text = ""
-    var sorting: WallhavenQuery.Sorting = .toplist
+    /// En vertical, «Más favoritos» da miles de fondos (sin anime, ~6.800); el top del mes, una docena.
+    var portraitSorting: WallhavenQuery.Sorting = .favorites
+    var landscapeSorting: WallhavenQuery.Sorting = .toplist
     /// En vertical, el top de Wallhaven es casi todo anime: por defecto lo dejamos fuera.
     var animePortrait = false
     var animeLandscape = true
     var screenPixels = CGSize(width: 1179, height: 2556)
 
-    /// Si se incluye anime en el modo actual (Wallhaven y la mezcla).
+    /// Orden del modo actual.
+    var sorting: WallhavenQuery.Sorting {
+        get { mode == .portrait ? portraitSorting : landscapeSorting }
+        set { if mode == .portrait { portraitSorting = newValue } else { landscapeSorting = newValue } }
+    }
+
+    /// Si se incluye anime en el modo actual.
     var includeAnime: Bool {
         get { mode == .portrait ? animePortrait : animeLandscape }
         set { if mode == .portrait { animePortrait = newValue } else { animeLandscape = newValue } }
@@ -225,8 +234,7 @@ final class PhoneExploreModel {
     private(set) var items: [RemoteWallpaper] = []
     private(set) var isLoading = false
     private(set) var hasMore = true
-    var error: SourceError?
-    var otherError: String?
+    var error: String?
 
     @ObservationIgnored private var cursor: String?
     @ObservationIgnored private var generation = 0
@@ -235,26 +243,11 @@ final class PhoneExploreModel {
     private var request: SourceRequest {
         SourceRequest(
             orientation: mode == .portrait ? .portrait : .landscape,
-            query: source.supportsSearch
-                ? [text.trimmingCharacters(in: .whitespaces), topic.query].filter { !$0.isEmpty }.joined(separator: " ")
-                : "",
+            query: [text.trimmingCharacters(in: .whitespaces), topic.query].filter { !$0.isEmpty }.joined(separator: " "),
             sorting: sorting,
             includeAnime: includeAnime,
-            screenPixels: screenPixels,
-            apiKeys: Self.savedKeys(),
-            pinterestBoards: Pinterest.savedBoards
+            screenPixels: screenPixels
         )
-    }
-
-    private static func savedKeys() -> [WallpaperSourceKind: String] {
-        var keys: [WallpaperSourceKind: String] = [:]
-        for source in WallpaperSourceKind.allCases {
-            guard let account = source.keyAccount,
-                  let key = Keychain.read(account)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !key.isEmpty else { continue }
-            keys[source] = key
-        }
-        return keys
     }
 
     func search() async {
@@ -274,10 +267,9 @@ final class PhoneExploreModel {
     private func load(generation gen: Int) async {
         isLoading = true
         error = nil
-        otherError = nil
         defer { if gen == generation { isLoading = false } }
         do {
-            let page = try await WallpaperSources.fetch(source, request, cursor: cursor)
+            let page = try await WallpaperSources.fetch(request, cursor: cursor)
             guard gen == generation else { return }
             let known = Set(items.map(\.id))
             let fresh = page.items.filter { !known.contains($0.id) }
@@ -293,19 +285,15 @@ final class PhoneExploreModel {
             }
         } catch is CancellationError {
             return
-        } catch let e as SourceError {
-            if gen == generation { error = e }
+        } catch let e as URLError where e.code == .cancelled {
+            return
         } catch {
-            if gen == generation { otherError = error.localizedDescription }
+            if gen == generation { self.error = error.localizedDescription }
         }
     }
 
     /// Imagen completa, con progreso. La decodificación va fuera del hilo principal.
     func loadFullImage(_ item: RemoteWallpaper, progress: @escaping @Sendable (Double) -> Void) async throws -> CGImage {
-        if let ping = item.downloadPingURL {
-            // Unsplash pide registrar cada descarga; no hace falta esperar la respuesta.
-            Task.detached(priority: .background) { _ = try? await URLSession.shared.data(from: ping) }
-        }
         let data = try await ImageDownloader.data(from: item.fullURL, progress: progress)
         return try await ImageDownloader.decode(data)
     }
