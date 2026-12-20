@@ -38,7 +38,7 @@ struct ExploreTab: View {
             .scrollDismissesKeyboard(.immediately)
             .navigationTitle(model.source.title)
             .searchable(text: $model.text, prompt: model.source.supportsSearch
-                        ? "Buscar en \(model.source.title)…" : "Picsum no admite búsqueda")
+                        ? "Buscar en \(model.source.title)…" : "\(model.source.title) no admite búsqueda")
             .onSubmit(of: .search) { reload() }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { sourceMenu(model: model) }
@@ -83,16 +83,20 @@ struct ExploreTab: View {
         Menu {
             Picker("Fuente", selection: Binding(get: { model.source }, set: { model.source = $0 })) {
                 ForEach(WallpaperSourceKind.allCases) { source in
-                    Label(source.keyAccount == nil ? source.title : "\(source.title) (con clave)",
-                          systemImage: source.icon)
+                    Label(menuTitle(source), systemImage: source.icon)
                         .tag(source)
                 }
             }
             Divider()
-            Button("Claves de API…", systemImage: "key") { showSettings = true }
+            Button("Claves y tableros…", systemImage: "key") { showSettings = true }
         } label: {
             Label("Fuente", systemImage: model.source.icon)
         }
+    }
+
+    private func menuTitle(_ source: WallpaperSourceKind) -> String {
+        if source == .pinterest { return "Pinterest (tus tableros)" }
+        return source.keyAccount == nil ? source.title : "\(source.title) (con clave)"
     }
 
     private func grid(model: PhoneExploreModel) -> some View {
@@ -118,6 +122,11 @@ struct ExploreTab: View {
                     Button("Añadir API key") { showSettings = true }.buttonStyle(.borderedProminent)
                 } else if case .unauthorized = error {
                     Button("Revisar API key") { showSettings = true }.buttonStyle(.borderedProminent)
+                } else if case .needsBoards = error {
+                    Button("Añadir tableros") { showSettings = true }.buttonStyle(.borderedProminent)
+                } else if case .boardsUnavailable = error {
+                    Button("Revisar tableros") { showSettings = true }.buttonStyle(.borderedProminent)
+                    Button("Reintentar") { reload() }
                 } else {
                     Button("Reintentar") { reload() }
                 }
@@ -233,6 +242,10 @@ struct ExploreTab: View {
 struct PhoneSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var keys: [WallpaperSourceKind: String] = [:]
+    @State private var boards: [Pinterest.Board] = []
+    @State private var boardLink = ""
+    @State private var addingBoard = false
+    @State private var boardError: String?
 
     private var keyed: [WallpaperSourceKind] { WallpaperSourceKind.allCases.filter { $0.keyAccount != nil } }
 
@@ -256,8 +269,9 @@ struct PhoneSettingsView: View {
                         Text(footer(for: source))
                     }
                 }
+                pinterestSection
                 Section {
-                    Text("Wallhaven, Reddit y Picsum funcionan sin clave.")
+                    Text("Wallhaven, Reddit, Pinterest y Picsum funcionan sin clave. Unsplash y Pexels piden una clave gratuita, sin tarjeta ni mensualidad.")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -267,6 +281,7 @@ struct PhoneSettingsView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Guardar") {
+                        Pinterest.savedBoards = boards
                         for source in keyed {
                             if let account = source.keyAccount {
                                 Keychain.write((keys[source] ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
@@ -278,10 +293,66 @@ struct PhoneSettingsView: View {
                 }
             }
             .onAppear {
+                boards = Pinterest.savedBoards
                 for source in keyed {
                     if let account = source.keyAccount { keys[source] = Keychain.read(account) ?? "" }
                 }
             }
+        }
+    }
+
+    private var pinterestSection: some View {
+        Section {
+            ForEach(boards) { board in
+                Link(destination: board.pageURL) {
+                    Label(board.title, systemImage: board.board == nil ? "person.crop.circle" : "square.grid.2x2")
+                        .foregroundStyle(.primary)
+                }
+            }
+            .onDelete {
+                boards.remove(atOffsets: $0)
+                Pinterest.savedBoards = boards
+            }
+
+            HStack {
+                TextField("Enlace de un tablero", text: $boardLink)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .submitLabel(.done)
+                    .onSubmit(addBoard)
+                if addingBoard {
+                    ProgressView()
+                } else {
+                    Button("Añadir", action: addBoard)
+                        .disabled(boardLink.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            if let boardError {
+                Text(boardError).font(.footnote).foregroundStyle(.red)
+            }
+        } header: {
+            Label("Tableros de Pinterest", systemImage: WallpaperSourceKind.pinterest.icon)
+        } footer: {
+            Text("En la app de Pinterest abre un tablero público de fondos, toca Compartir → Copiar enlace y pégalo aquí. También sirve el enlace de un perfil. Lienzo muestra los últimos pins de cada tablero, y solo los que tienen buena calidad.")
+        }
+    }
+
+    private func addBoard() {
+        let text = boardLink
+        guard !text.trimmingCharacters(in: .whitespaces).isEmpty, !addingBoard else { return }
+        addingBoard = true
+        boardError = nil
+        Task {
+            do {
+                let board = try await Pinterest.board(from: text)
+                if !boards.contains(board) { boards.append(board) }
+                Pinterest.savedBoards = boards
+                boardLink = ""
+            } catch {
+                boardError = error.localizedDescription
+            }
+            addingBoard = false
         }
     }
 

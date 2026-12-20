@@ -45,8 +45,12 @@ Para desarrollar con Xcode: `open Package.swift` y ejecuta el esquema **Lienzo**
 Está en `LienzoPhone/` (proyecto `LienzoPhone.xcodeproj`) y comparte con la de Mac el código de
 Wallhaven (`Sources/Lienzo/Shared/`).
 
-- **Cinco fuentes**: Wallhaven, Reddit (r/iphonewallpapers, r/Amoledbackgrounds, r/EarthPorn, r/SpacePorn…)
-  y Picsum funcionan sin clave; Unsplash y Pexels piden una API key gratuita (se guarda en el Llavero).
+- **Seis fuentes**: Wallhaven, Reddit (r/iphonewallpapers, r/Amoledbackgrounds, r/EarthPorn, r/SpacePorn…),
+  Pinterest y Picsum funcionan sin clave; Unsplash y Pexels piden una API key gratuita (se guarda en el Llavero).
+- **Pinterest**: pega el enlace de tableros públicos (Compartir → Copiar enlace) en «Claves y tableros…».
+  Lienzo lee su feed RSS, busca la imagen original y solo muestra las que tienen buena resolución.
+- **Sin anime** (Wallhaven): al desactivar «Incluir anime» también se excluyen etiquetas como anime, manga
+  o waifu, porque la categoría general tiene mucho dibujo de ese estilo.
   Todas en vertical (listos para el iPhone) u horizontal (para recortar), con temas rápidos.
 - **Recorte inteligente**: Vision busca caras o la zona más llamativa y centra el encuadre ahí,
   con el sujeto un poco por debajo del centro para dejar sitio al reloj.

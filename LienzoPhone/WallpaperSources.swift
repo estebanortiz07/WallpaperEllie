@@ -19,7 +19,7 @@ struct RemoteWallpaper: Identifiable, Hashable {
 }
 
 enum WallpaperSourceKind: String, CaseIterable, Identifiable {
-    case wallhaven, reddit, unsplash, pexels, picsum
+    case wallhaven, reddit, pinterest, unsplash, pexels, picsum
 
     var id: String { rawValue }
 
@@ -27,6 +27,7 @@ enum WallpaperSourceKind: String, CaseIterable, Identifiable {
         switch self {
         case .wallhaven: return "Wallhaven"
         case .reddit: return "Reddit"
+        case .pinterest: return "Pinterest"
         case .unsplash: return "Unsplash"
         case .pexels: return "Pexels"
         case .picsum: return "Picsum"
@@ -37,6 +38,7 @@ enum WallpaperSourceKind: String, CaseIterable, Identifiable {
         switch self {
         case .wallhaven: return "paintpalette"
         case .reddit: return "person.3"
+        case .pinterest: return "pin"
         case .unsplash: return "camera"
         case .pexels: return "camera.aperture"
         case .picsum: return "photo.on.rectangle"
@@ -60,7 +62,8 @@ enum WallpaperSourceKind: String, CaseIterable, Identifiable {
         }
     }
 
-    var supportsSearch: Bool { self != .picsum }
+    /// Pinterest y Picsum no tienen búsqueda: muestran lo que hay (tus tableros, la galería).
+    var supportsSearch: Bool { self != .picsum && self != .pinterest }
     var supportsSorting: Bool { self == .wallhaven }
 }
 
@@ -75,6 +78,7 @@ struct SourceRequest {
     var includeAnime: Bool
     var screenPixels: CGSize
     var apiKey: String?
+    var pinterestBoards: [Pinterest.Board] = []
 }
 
 struct SourcePage {
@@ -86,15 +90,25 @@ struct SourcePage {
 enum SourceError: LocalizedError {
     case missingKey(WallpaperSourceKind)
     case unauthorized(WallpaperSourceKind)
+    /// La fuente rechazó la petición sin que haya clave de por medio (p. ej. Reddit sin cuenta).
+    case blocked(WallpaperSourceKind)
     case rateLimited(WallpaperSourceKind)
     case http(WallpaperSourceKind, Int)
+    case needsBoards
+    case boardsUnavailable
 
     var errorDescription: String? {
         switch self {
         case .missingKey(let s): return "Para usar \(s.title) añade tu API key gratuita en Ajustes."
         case .unauthorized(let s): return "La API key de \(s.title) no es válida. Revísala en Ajustes."
+        case .blocked(let s):
+            return "\(s.title) rechazó la petición por ahora. A veces lo hace con apps sin cuenta; no necesitas ninguna clave. Espera unos minutos o prueba otra fuente."
         case .rateLimited(let s): return "\(s.title) limita cuántas búsquedas se pueden hacer por hora. Espera un poco o prueba otra fuente."
         case .http(let s, let code): return "\(s.title) respondió con un error (\(code))."
+        case .needsBoards:
+            return "Añade los tableros de Pinterest que te gusten: en la app de Pinterest abre un tablero, toca Compartir → Copiar enlace y pégalo aquí."
+        case .boardsUnavailable:
+            return "No se pudieron leer tus tableros de Pinterest. Comprueba que sean públicos o inténtalo en un rato."
         }
     }
 }
@@ -107,6 +121,7 @@ enum WallpaperSources {
         switch source {
         case .wallhaven: page = try await wallhaven(req, cursor: cursor)
         case .reddit: page = try await reddit(req, cursor: cursor)
+        case .pinterest: page = try await pinterest(req, cursor: cursor)
         case .unsplash: page = try await unsplash(req, cursor: cursor)
         case .pexels: page = try await pexels(req, cursor: cursor)
         case .picsum: page = try await picsum(req, cursor: cursor)
@@ -118,10 +133,12 @@ enum WallpaperSources {
     private static func fits(_ w: RemoteWallpaper, _ req: SourceRequest) -> Bool {
         switch req.orientation {
         case .portrait:
-            // Vertical y con al menos ~90 % de la resolución de la pantalla.
+            // Vertical y con al menos ~90 % de la resolución de la pantalla. En Pinterest
+            // casi todo está en 1080×1920: lo aceptamos, pero no las versiones pequeñas.
+            let factor: CGFloat = w.source == .pinterest ? 0.72 : 0.9
             return w.height > w.width
-                && CGFloat(w.width) >= req.screenPixels.width * 0.9
-                && CGFloat(w.height) >= req.screenPixels.height * 0.9
+                && CGFloat(w.width) >= req.screenPixels.width * min(factor + 0.04, 0.9)
+                && CGFloat(w.height) >= req.screenPixels.height * factor
         case .landscape:
             // Al recortar en vertical se usa toda la altura: que llegue casi a la de la pantalla.
             return w.width >= w.height && CGFloat(w.height) >= req.screenPixels.height * 0.8
@@ -138,7 +155,9 @@ enum WallpaperSources {
         if let http = response as? HTTPURLResponse {
             switch http.statusCode {
             case 200..<300: break
-            case 401, 403: throw SourceError.unauthorized(source)
+            case 401, 403:
+                // Solo es culpa de la clave si la fuente usa una.
+                throw source.keyAccount != nil ? SourceError.unauthorized(source) : SourceError.blocked(source)
             case 429: throw SourceError.rateLimited(source)
             default: throw SourceError.http(source, http.statusCode)
             }
@@ -169,7 +188,9 @@ enum WallpaperSources {
         let seed = parts.count > 1 && !parts[1].isEmpty ? parts[1] : nil
 
         var q = WallhavenQuery()
-        q.text = req.query
+        // La categoría «general» también tiene mucho dibujo anime: si está desactivado,
+        // además de quitar la categoría excluimos las etiquetas que lo delatan.
+        q.text = req.includeAnime ? req.query : ([req.query] + animeExclusions).filter { !$0.isEmpty }.joined(separator: " ")
         q.sorting = req.sorting
         q.general = true
         q.anime = req.includeAnime
@@ -182,7 +203,12 @@ enum WallpaperSources {
             q.ratio = .landscape
             q.minResolutionOverride = "3840x2160"
         }
-        let response = try await WallhavenClient.search(q, page: page, seed: seed, apiKey: nil)
+        var response = try await WallhavenClient.search(q, page: page, seed: seed, apiKey: nil)
+        if response.data.isEmpty, page == 1, !req.includeAnime, q.text != req.query {
+            // Por si alguna búsqueda no admite las exclusiones: mejor algo que nada.
+            q.text = req.query
+            response = try await WallhavenClient.search(q, page: page, seed: seed, apiKey: nil)
+        }
         let items = response.data.compactMap { item -> RemoteWallpaper? in
             guard let thumb = URL(string: item.thumbs.original), let full = URL(string: item.path) else { return nil }
             return RemoteWallpaper(id: "wallhaven:\(item.id)", source: .wallhaven, thumbURL: thumb, fullURL: full,
@@ -191,6 +217,48 @@ enum WallpaperSources {
         let next = response.meta.currentPage < response.meta.lastPage
             ? "\(response.meta.currentPage + 1)|\(response.meta.seed ?? seed ?? "")" : nil
         return SourcePage(items: items, next: next)
+    }
+
+    /// Palabras que Wallhaven excluye con `-palabra` cuando no se quiere anime.
+    private static let animeExclusions = ["-anime", "-manga", "-waifu", "-vtuber", "-chibi", "-pixiv",
+                                          "-genshin", "-honkai", "-hololive"]
+
+    // MARK: - Pinterest (tus tableros, sin clave)
+
+    private static func pinterest(_ req: SourceRequest, cursor: String?) async throws -> SourcePage {
+        // Los feeds solo traen los últimos pins de cada tablero: todo cabe en una página.
+        guard cursor == nil else { return SourcePage(items: [], next: nil) }
+        guard !req.pinterestBoards.isEmpty else { throw SourceError.needsBoards }
+
+        let pins: [Pinterest.Pin]
+        do {
+            pins = try await Pinterest.pins(of: req.pinterestBoards)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw SourceError.boardsUnavailable
+        }
+
+        // Medidas reales de cada imagen (a la vez, solo la cabecera del archivo).
+        let items = await withTaskGroup(of: (Int, RemoteWallpaper?).self) { group -> [RemoteWallpaper] in
+            for (index, pin) in pins.enumerated() {
+                group.addTask {
+                    guard let best = await Pinterest.bestImage(for: pin.image),
+                          let thumb = Pinterest.resized(pin.image, to: "474x") else { return (index, nil) }
+                    let item = RemoteWallpaper(id: "pinterest:\(pin.id)", source: .pinterest, thumbURL: thumb,
+                                               fullURL: best.url, width: best.width, height: best.height,
+                                               pageURL: pin.link ?? pin.board.pageURL,
+                                               author: pin.board.board ?? pin.board.user)
+                    return (index, item)
+                }
+            }
+            var found: [(Int, RemoteWallpaper)] = []
+            for await (index, item) in group {
+                if let item { found.append((index, item)) }
+            }
+            return found.sorted { $0.0 < $1.0 }.map(\.1)
+        }
+        return SourcePage(items: items, next: nil)
     }
 
     // MARK: - Reddit (sin clave)

@@ -240,7 +240,8 @@ final class PhoneExploreModel {
             sorting: sorting,
             includeAnime: includeAnime,
             screenPixels: screenPixels,
-            apiKey: source.keyAccount.flatMap(Keychain.read)
+            apiKey: source.keyAccount.flatMap(Keychain.read),
+            pinterestBoards: source == .pinterest ? Pinterest.savedBoards : []
         )
     }
 
