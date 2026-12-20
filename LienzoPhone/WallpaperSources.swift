@@ -292,9 +292,11 @@ enum WallpaperSources {
             var w = RemoteWallpaper(id: "unsplash:\(p.id)", source: .unsplash, thumbURL: thumb, fullURL: full,
                                     width: p.width, height: p.height, pageURL: URL(string: p.links.html),
                                     author: p.user.name)
-            var ping = URLComponents(string: p.links.downloadLocation)
-            ping?.queryItems = (ping?.queryItems ?? []) + [URLQueryItem(name: "client_id", value: apiKey)]
-            w.downloadPingURL = ping?.url
+            if var ping = URLComponents(string: p.links.downloadLocation) {
+                let existing = ping.queryItems ?? []
+                ping.queryItems = existing + [URLQueryItem(name: "client_id", value: apiKey)]
+                w.downloadPingURL = ping.url
+            }
             return w
         }
         return SourcePage(items: items, next: page < result.totalPages ? String(page + 1) : nil)
