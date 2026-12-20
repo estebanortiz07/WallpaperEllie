@@ -72,6 +72,9 @@ struct WallhavenQuery: Equatable {
     var topRange: TopRange = .month
     var minResolution: MinResolution = .fullHD
     var ratio: Ratio = .landscape
+    /// Resolución mínima libre ("1080x1920"); si existe, reemplaza a `minResolution`.
+    /// La usa la app del iPhone, donde se buscan fondos verticales.
+    var minResolutionOverride: String?
 
     var categoriesParam: String {
         let bits = [general, anime, people].map { $0 ? "1" : "0" }.joined()

@@ -29,13 +29,17 @@ enum WallhavenClient {
         let text = q.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !text.isEmpty { items.append(URLQueryItem(name: "q", value: text)) }
         if q.sorting == .toplist { items.append(URLQueryItem(name: "topRange", value: q.topRange.rawValue)) }
-        if q.minResolution != .any { items.append(URLQueryItem(name: "atleast", value: q.minResolution.rawValue)) }
+        if let custom = q.minResolutionOverride {
+            items.append(URLQueryItem(name: "atleast", value: custom))
+        } else if q.minResolution != .any {
+            items.append(URLQueryItem(name: "atleast", value: q.minResolution.rawValue))
+        }
         if q.ratio != .any { items.append(URLQueryItem(name: "ratios", value: q.ratio.rawValue)) }
         if q.sorting == .random, let seed { items.append(URLQueryItem(name: "seed", value: seed)) }
         components.queryItems = items
 
         var request = URLRequest(url: components.url!)
-        request.setValue("Lienzo/1.0 (macOS)", forHTTPHeaderField: "User-Agent")
+        request.setValue("Lienzo/1.0", forHTTPHeaderField: "User-Agent")
         if let apiKey, !apiKey.isEmpty { request.setValue(apiKey, forHTTPHeaderField: "X-API-Key") }
 
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -49,7 +53,7 @@ enum WallhavenClient {
     static func download(_ item: WallhavenItem) async throws -> URL {
         guard let url = URL(string: item.path) else { throw WallhavenError.http(0) }
         var request = URLRequest(url: url)
-        request.setValue("Lienzo/1.0 (macOS)", forHTTPHeaderField: "User-Agent")
+        request.setValue("Lienzo/1.0", forHTTPHeaderField: "User-Agent")
         let (tmp, response) = try await URLSession.shared.download(for: request)
         try check(response)
         return tmp

@@ -1,4 +1,4 @@
-# Lienzo · fondos de pantalla para macOS
+# Lienzo · fondos de pantalla para macOS y iPhone
 
 App nativa (SwiftUI + AppKit) para explorar, guardar y aplicar fondos de pantalla en tu Mac,
 incluidos **fondos en vivo (video)** al estilo Wallpaper Engine.
@@ -40,6 +40,36 @@ Para desarrollar con Xcode: `open Package.swift` y ejecuta el esquema **Lienzo**
 
 > La app se firma *ad-hoc*. La primera vez, si macOS la bloquea, haz clic derecho en la app → **Abrir**.
 
+## App para iPhone
+
+Está en `LienzoPhone/` (proyecto `LienzoPhone.xcodeproj`) y comparte con la de Mac el código de
+Wallhaven (`Sources/Lienzo/Shared/`).
+
+- **Explorar Wallhaven** en vertical (listos para el iPhone) o en horizontal 4K (para recortar).
+- **Recorte inteligente**: Vision busca caras o la zona más llamativa y centra el encuadre ahí,
+  con el sujeto un poco por debajo del centro para dejar sitio al reloj.
+- **Editor con vista previa realista**: la forma de tu pantalla con la Isla Dinámica, el reloj de la
+  pantalla de bloqueo o los íconos de inicio encima. Arrastra, pellizca o toca dos veces para el recorte
+  automático. Avisa si la imagen se verá borrosa.
+- **Exporta a la resolución exacta** de tu modelo (por ejemplo 1179×2556).
+- **Guarda en Fotos** o en la biblioteca de Lienzo. También puedes importar tus propias fotos.
+- **Acción de Atajos «Siguiente fondo de Lienzo»**: combinada con «Establecer fondo de pantalla» en una
+  automatización, cambia el fondo sola (iOS no deja que las apps lo hagan directamente).
+
+### Instalarla en tu iPhone
+
+1. En Xcode → Settings → Components, instala **iOS**.
+2. Abre `LienzoPhone.xcodeproj`.
+3. Selecciona el proyecto → target **LienzoPhone** → **Signing & Capabilities** → en *Team* elige tu Apple ID
+   (*Add an Account…* si no aparece). Si dice que el *Bundle Identifier* no está disponible, cámbialo por otro
+   único (por ejemplo, añade tu nombre al final).
+4. Conecta el iPhone por cable y elígelo arriba, en la lista de dispositivos.
+5. En el iPhone activa **Ajustes → Privacidad y seguridad → Modo de desarrollador** (se reinicia).
+6. En Xcode pulsa ▶︎ (⌘R).
+7. La primera vez, en el iPhone: **Ajustes → General → VPN y gestión de dispositivos** → confía en tu Apple ID.
+
+Con un Apple ID gratuito la app caduca a los 7 días: vuelve a pulsar ▶︎ en Xcode para renovarla.
+
 ## Dónde guarda las cosas
 
 `~/Library/Application Support/Lienzo/`
@@ -54,8 +84,9 @@ Para desarrollar con Xcode: `open Package.swift` y ejecuta el esquema **Lienzo**
 ```
 Sources/Lienzo/
 ├── App/        LienzoApp (ventana, barra de menús y Ajustes) y AppState (estado y rotación)
-├── Models/     Wallpaper y los tipos de la API de Wallhaven
-├── Services/   WallhavenClient, LibraryStore, DesktopController (imagen y video), Thumbnailer, Keychain
+├── Models/     Wallpaper
+├── Shared/     Tipos y cliente de la API de Wallhaven (también los usa el iPhone)
+├── Services/   LibraryStore, DesktopController (imagen y video), Thumbnailer, Keychain
 └── Views/      Explorar, Biblioteca, Ajustes y barra de menús
 ```
 
