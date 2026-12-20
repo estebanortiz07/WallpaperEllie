@@ -18,7 +18,7 @@ final class ThumbnailCache {
     private var inFlight: [URL: Task<UIImage?, Never>] = [:]
 
     /// Tamaño de decodificación: de sobra para una tarjeta de media pantalla a 3x.
-    static let gridPixels = 720
+    nonisolated static let gridPixels = 720
 
     func cached(_ url: URL) -> UIImage? { cache.object(forKey: url as NSURL) }
 
