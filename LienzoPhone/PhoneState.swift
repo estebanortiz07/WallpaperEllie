@@ -205,7 +205,8 @@ final class PhoneExploreModel {
         }
     }
 
-    var source: WallpaperSourceKind = .wallhaven
+    /// Por defecto, todas las fuentes mezcladas: es donde más variedad hay en vertical.
+    var source: WallpaperSourceKind = .mix
     var mode: Mode = .portrait
     var topic: Topic = .all
     var text = ""
@@ -215,7 +216,7 @@ final class PhoneExploreModel {
     var animeLandscape = true
     var screenPixels = CGSize(width: 1179, height: 2556)
 
-    /// Si se incluye anime en el modo actual (solo Wallhaven).
+    /// Si se incluye anime en el modo actual (Wallhaven y la mezcla).
     var includeAnime: Bool {
         get { mode == .portrait ? animePortrait : animeLandscape }
         set { if mode == .portrait { animePortrait = newValue } else { animeLandscape = newValue } }
@@ -240,9 +241,20 @@ final class PhoneExploreModel {
             sorting: sorting,
             includeAnime: includeAnime,
             screenPixels: screenPixels,
-            apiKey: source.keyAccount.flatMap(Keychain.read),
-            pinterestBoards: source == .pinterest ? Pinterest.savedBoards : []
+            apiKeys: Self.savedKeys(),
+            pinterestBoards: Pinterest.savedBoards
         )
+    }
+
+    private static func savedKeys() -> [WallpaperSourceKind: String] {
+        var keys: [WallpaperSourceKind: String] = [:]
+        for source in WallpaperSourceKind.allCases {
+            guard let account = source.keyAccount,
+                  let key = Keychain.read(account)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !key.isEmpty else { continue }
+            keys[source] = key
+        }
+        return keys
     }
 
     func search() async {

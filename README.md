@@ -45,8 +45,10 @@ Para desarrollar con Xcode: `open Package.swift` y ejecuta el esquema **Lienzo**
 Está en `LienzoPhone/` (proyecto `LienzoPhone.xcodeproj`) y comparte con la de Mac el código de
 Wallhaven (`Sources/Lienzo/Shared/`).
 
-- **Seis fuentes**: Wallhaven, Reddit (r/iphonewallpapers, r/Amoledbackgrounds, r/EarthPorn, r/SpacePorn…),
-  Pinterest y Picsum funcionan sin clave; Unsplash y Pexels piden una API key gratuita (se guarda en el Llavero).
+- **«Todas las fuentes»** (la opción por defecto): mezcla en una sola cuadrícula todo lo que puede responder.
+- **Siete fuentes**: Wallhaven, Wikimedia Commons (fotos destacadas y de calidad), Reddit (r/iphonewallpapers,
+  r/Amoledbackgrounds, r/EarthPorn, r/SpacePorn…), Pinterest y Picsum funcionan sin clave; Unsplash y Pexels
+  piden una API key gratuita (se guarda en el Llavero).
 - **Pinterest**: pega el enlace de tableros públicos (Compartir → Copiar enlace) en «Claves y tableros…».
   Lienzo lee su feed RSS, busca la imagen original y solo muestra las que tienen buena resolución.
 - **Sin anime** (Wallhaven): al desactivar «Incluir anime» también se excluyen etiquetas como anime, manga

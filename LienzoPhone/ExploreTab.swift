@@ -42,11 +42,13 @@ struct ExploreTab: View {
             .onSubmit(of: .search) { reload() }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { sourceMenu(model: model) }
-                if model.source.supportsSorting {
+                if model.source.supportsAnimeFilter {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
-                            Picker("Orden", selection: $model.sorting) {
-                                ForEach(WallhavenQuery.Sorting.allCases) { Text($0.title).tag($0) }
+                            if model.source.supportsSorting {
+                                Picker("Orden", selection: $model.sorting) {
+                                    ForEach(WallhavenQuery.Sorting.allCases) { Text($0.title).tag($0) }
+                                }
                             }
                             Toggle("Incluir anime", isOn: $model.includeAnime)
                         } label: {
@@ -96,6 +98,7 @@ struct ExploreTab: View {
 
     private func menuTitle(_ source: WallpaperSourceKind) -> String {
         if source == .pinterest { return "Pinterest (tus tableros)" }
+        if source == .mix { return "Todas las fuentes" }
         return source.keyAccount == nil ? source.title : "\(source.title) (con clave)"
     }
 
@@ -271,7 +274,7 @@ struct PhoneSettingsView: View {
                 }
                 pinterestSection
                 Section {
-                    Text("Wallhaven, Reddit, Pinterest y Picsum funcionan sin clave. Unsplash y Pexels piden una clave gratuita, sin tarjeta ni mensualidad.")
+                    Text("Wallhaven, Wikimedia, Reddit, Pinterest y Picsum funcionan sin clave. Unsplash y Pexels piden una clave gratuita, sin tarjeta ni mensualidad; cuando las guardes, también entran en «Todas las fuentes».")
                         .foregroundStyle(.secondary)
                 }
             }

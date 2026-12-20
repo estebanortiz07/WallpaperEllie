@@ -19,13 +19,15 @@ struct RemoteWallpaper: Identifiable, Hashable {
 }
 
 enum WallpaperSourceKind: String, CaseIterable, Identifiable {
-    case wallhaven, reddit, pinterest, unsplash, pexels, picsum
+    case mix, wallhaven, wikimedia, reddit, pinterest, unsplash, pexels, picsum
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .mix: return "Todas las fuentes"
         case .wallhaven: return "Wallhaven"
+        case .wikimedia: return "Wikimedia"
         case .reddit: return "Reddit"
         case .pinterest: return "Pinterest"
         case .unsplash: return "Unsplash"
@@ -36,7 +38,9 @@ enum WallpaperSourceKind: String, CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
+        case .mix: return "sparkles"
         case .wallhaven: return "paintpalette"
+        case .wikimedia: return "globe"
         case .reddit: return "person.3"
         case .pinterest: return "pin"
         case .unsplash: return "camera"
@@ -65,6 +69,8 @@ enum WallpaperSourceKind: String, CaseIterable, Identifiable {
     /// Pinterest y Picsum no tienen búsqueda: muestran lo que hay (tus tableros, la galería).
     var supportsSearch: Bool { self != .picsum && self != .pinterest }
     var supportsSorting: Bool { self == .wallhaven }
+    /// Fuentes donde tiene sentido el interruptor «Incluir anime».
+    var supportsAnimeFilter: Bool { self == .wallhaven || self == .mix }
 }
 
 /// Lo que pide la pantalla de Explorar.
@@ -77,7 +83,8 @@ struct SourceRequest {
     var sorting: WallhavenQuery.Sorting
     var includeAnime: Bool
     var screenPixels: CGSize
-    var apiKey: String?
+    /// Claves guardadas de las fuentes que las piden (solo las que existen).
+    var apiKeys: [WallpaperSourceKind: String] = [:]
     var pinterestBoards: [Pinterest.Board] = []
 }
 
@@ -119,7 +126,9 @@ enum WallpaperSources {
     static func fetch(_ source: WallpaperSourceKind, _ req: SourceRequest, cursor: String?) async throws -> SourcePage {
         let page: SourcePage
         switch source {
+        case .mix: page = try await mix(req, cursor: cursor)
         case .wallhaven: page = try await wallhaven(req, cursor: cursor)
+        case .wikimedia: page = try await wikimedia(req, cursor: cursor)
         case .reddit: page = try await reddit(req, cursor: cursor)
         case .pinterest: page = try await pinterest(req, cursor: cursor)
         case .unsplash: page = try await unsplash(req, cursor: cursor)
@@ -173,7 +182,7 @@ enum WallpaperSources {
     }
 
     private static func key(_ req: SourceRequest, _ source: WallpaperSourceKind) throws -> String {
-        guard let k = req.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !k.isEmpty else {
+        guard let k = req.apiKeys[source]?.trimmingCharacters(in: .whitespacesAndNewlines), !k.isEmpty else {
             throw SourceError.missingKey(source)
         }
         return k
@@ -192,13 +201,16 @@ enum WallpaperSources {
         // además de quitar la categoría excluimos las etiquetas que lo delatan.
         q.text = req.includeAnime ? req.query : ([req.query] + animeExclusions).filter { !$0.isEmpty }.joined(separator: " ")
         q.sorting = req.sorting
+        // En vertical hay pocos fondos por mes: el top del año da muchas más opciones.
+        q.topRange = req.orientation == .portrait ? .year : .month
         q.general = true
         q.anime = req.includeAnime
         q.people = false
         switch req.orientation {
         case .portrait:
             q.ratio = .portrait
-            q.minResolutionOverride = "\(Int(req.screenPixels.width))x\(Int(req.screenPixels.height))"
+            // El mismo mínimo que el filtro final (90 % de la pantalla): 1080×2340 y similares entran.
+            q.minResolutionOverride = "\(Int(req.screenPixels.width * 0.9))x\(Int(req.screenPixels.height * 0.9))"
         case .landscape:
             q.ratio = .landscape
             q.minResolutionOverride = "3840x2160"
@@ -222,6 +234,166 @@ enum WallpaperSources {
     /// Palabras que Wallhaven excluye con `-palabra` cuando no se quiere anime.
     private static let animeExclusions = ["-anime", "-manga", "-waifu", "-vtuber", "-chibi", "-pixiv",
                                           "-genshin", "-honkai", "-hololive"]
+
+    // MARK: - Todas las fuentes
+
+    private static let doneMark = "#fin"
+
+    /// Fuentes que entran en la mezcla con esta petición: solo las que pueden responder.
+    private static func mixSources(_ req: SourceRequest) -> [WallpaperSourceKind] {
+        var list: [WallpaperSourceKind] = [.wikimedia]
+        if req.apiKeys[.unsplash] != nil { list.append(.unsplash) }
+        if req.apiKeys[.pexels] != nil { list.append(.pexels) }
+        list.append(.wallhaven)
+        // Sin búsqueda: tus tableros y la galería de Picsum solo entran si no se busca nada.
+        if req.query.isEmpty, !req.pinterestBoards.isEmpty { list.append(.pinterest) }
+        list.append(.reddit)
+        if req.query.isEmpty { list.append(.picsum) }
+        return list
+    }
+
+    /// Pide una página a cada fuente a la vez e intercala los resultados.
+    /// El cursor guarda el de cada fuente; si una falla, la mezcla sigue con las demás.
+    private static func mix(_ req: SourceRequest, cursor: String?) async throws -> SourcePage {
+        var state: [String: String] = cursor
+            .flatMap { try? JSONDecoder().decode([String: String].self, from: Data($0.utf8)) } ?? [:]
+        let sources = mixSources(req).filter { state[$0.rawValue] != doneMark }
+        guard !sources.isEmpty else { return SourcePage(items: [], next: nil) }
+
+        let results = await withTaskGroup(of: (WallpaperSourceKind, Result<SourcePage, Error>).self) { group
+            -> [WallpaperSourceKind: Result<SourcePage, Error>] in
+            for source in sources {
+                let subCursor = state[source.rawValue]
+                group.addTask {
+                    do { return (source, .success(try await fetch(source, req, cursor: subCursor))) }
+                    catch { return (source, .failure(error)) }
+                }
+            }
+            var all: [WallpaperSourceKind: Result<SourcePage, Error>] = [:]
+            for await (source, result) in group { all[source] = result }
+            return all
+        }
+
+        var lists: [[RemoteWallpaper]] = []
+        var firstError: Error?
+        for source in sources {
+            guard let result = results[source] else {
+                state[source.rawValue] = doneMark
+                continue
+            }
+            switch result {
+            case .success(let page):
+                lists.append(page.items)
+                state[source.rawValue] = page.next ?? doneMark
+            case .failure(let error):
+                if error is CancellationError { throw error }
+                firstError = firstError ?? error
+                state[source.rawValue] = doneMark
+            }
+        }
+        if lists.allSatisfy(\.isEmpty), let firstError, !state.values.contains(where: { $0 != doneMark }) {
+            throw firstError
+        }
+
+        var mixed: [RemoteWallpaper] = []
+        let longest = lists.map(\.count).max() ?? 0
+        for i in 0..<longest {
+            for list in lists where i < list.count { mixed.append(list[i]) }
+        }
+        let pending = state.values.contains { $0 != doneMark }
+        let next = pending ? (try? JSONEncoder().encode(state)).map { String(decoding: $0, as: UTF8.self) } : nil
+        return SourcePage(items: mixed, next: next)
+    }
+
+    // MARK: - Wikimedia Commons (sin clave)
+
+    private struct CommonsResponse: Decodable {
+        struct Continue: Decodable { let gsroffset: Int? }
+        struct Query: Decodable { let pages: [Page]? }
+        struct Page: Decodable {
+            let pageid: Int
+            let index: Int?
+            let imageinfo: [Info]?
+        }
+        struct Info: Decodable {
+            let width: Int
+            let height: Int
+            let url: String
+            let descriptionurl: String?
+            let thumburl: String?
+            let thumbwidth: Int?
+            let thumbheight: Int?
+            let mime: String?
+            let extmetadata: [String: Meta]?
+        }
+        struct Meta: Decodable {
+            let value: String?
+            private enum CodingKeys: String, CodingKey { case value }
+            // A veces el valor no es texto: se ignora en vez de romper toda la respuesta.
+            init(from decoder: Decoder) throws {
+                let c = try? decoder.container(keyedBy: CodingKeys.self)
+                value = try? c?.decode(String.self, forKey: .value)
+            }
+        }
+        let `continue`: Continue?
+        let query: Query?
+    }
+
+    /// Fotos elegidas por la comunidad de Wikimedia («Featured pictures» y «Quality images»):
+    /// gran resolución, sin clave y con mucha variedad.
+    private static func wikimedia(_ req: SourceRequest, cursor: String?) async throws -> SourcePage {
+        // Cursor: «120» = desplazamiento; «s120» = lo mismo, sin filtro de tamaño.
+        let offset = cursor.map { $0.hasPrefix("s") ? String($0.dropFirst()) : $0 }.flatMap(Int.init) ?? 0
+        let minHeight = Int(req.orientation == .portrait ? req.screenPixels.height * 0.9 : req.screenPixels.height * 0.8)
+        // Si el filtro de tamaño no diera resultados, se repite sin él (el filtro final ya
+        // descarta lo pequeño).
+        let useSizeFilter = !(cursor?.hasPrefix("s") ?? false)
+        let search = [req.query, "filetype:bitmap", useSizeFilter ? "fileh:>\(minHeight)" : "",
+                      "incategory:Featured_pictures_on_Wikimedia_Commons|Quality_images"]
+            .filter { !$0.isEmpty }.joined(separator: " ")
+        // 1920 px de ancho: más que la pantalla en vertical y sin descargar originales de 50 MB.
+        let delivered = req.orientation == .portrait ? 1920 : 3840
+        let endpoint = url("https://commons.wikimedia.org/w/api.php", [
+            "action": "query", "format": "json", "formatversion": "2",
+            "generator": "search", "gsrnamespace": "6", "gsrsearch": search,
+            "gsrlimit": "50", "gsroffset": String(offset),
+            "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata",
+            "iiurlwidth": String(delivered), "iiextmetadatafilter": "Artist",
+        ])
+        let data = try await get(endpoint, source: .wikimedia,
+                                 headers: ["User-Agent": "Lienzo/1.0 (app personal de fondos para iPhone)"])
+        let result = try JSONDecoder().decode(CommonsResponse.self, from: data)
+
+        let pages = (result.query?.pages ?? []).sorted { ($0.index ?? 0) < ($1.index ?? 0) }
+        let items = pages.compactMap { page -> RemoteWallpaper? in
+            guard let info = page.imageinfo?.first,
+                  info.mime == "image/jpeg" || info.mime == "image/png" else { return nil }
+            // Si el original es más pequeño que lo pedido, Wikimedia devuelve el original.
+            let fullString = info.thumburl ?? info.url
+            let width = info.thumbwidth ?? info.width
+            let height = info.thumbheight ?? info.height
+            guard let full = URL(string: fullString) else { return nil }
+            let thumbString = fullString.replacingOccurrences(of: "/\(delivered)px-", with: "/500px-")
+            let thumb = URL(string: thumbString) ?? full
+            let author = info.extmetadata?["Artist"]?.value.map(plainText).flatMap { $0.isEmpty ? nil : $0 }
+            return RemoteWallpaper(id: "wikimedia:\(page.pageid)", source: .wikimedia, thumbURL: thumb, fullURL: full,
+                                   width: width, height: height,
+                                   pageURL: info.descriptionurl.flatMap(URL.init(string:)), author: author)
+        }
+        if pages.isEmpty, offset == 0, useSizeFilter {
+            return try await wikimedia(req, cursor: "s0")
+        }
+        let prefix = useSizeFilter ? "" : "s"
+        let next = result.`continue`?.gsroffset.map { prefix + String($0) }
+        return SourcePage(items: items, next: next)
+    }
+
+    /// Quita las etiquetas HTML del nombre del autor.
+    private static func plainText(_ html: String) -> String {
+        html.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     // MARK: - Pinterest (tus tableros, sin clave)
 
@@ -286,15 +458,23 @@ enum WallpaperSources {
 
     private static func reddit(_ req: SourceRequest, cursor: String?) async throws -> SourcePage {
         let subs = req.orientation == .portrait ? portraitSubreddits : landscapeSubreddits
-        let base = "https://www.reddit.com/r/\(subs)"
-        let endpoint: URL
-        if req.query.isEmpty {
-            endpoint = url("\(base)/top.json", ["t": "month", "limit": "100", "raw_json": "1", "after": cursor])
-        } else {
-            endpoint = url("\(base)/search.json", ["q": req.query, "restrict_sr": "1", "sort": "top", "t": "all",
-                                                    "limit": "100", "raw_json": "1", "after": cursor])
+        func endpoint(_ host: String) -> URL {
+            let base = "https://\(host)/r/\(subs)"
+            if req.query.isEmpty {
+                return url("\(base)/top.json", ["t": "year", "limit": "100", "raw_json": "1", "after": cursor])
+            }
+            return url("\(base)/search.json", ["q": req.query, "restrict_sr": "1", "sort": "top", "t": "all",
+                                               "limit": "100", "raw_json": "1", "after": cursor])
         }
-        let data = try await get(endpoint, source: .reddit)
+        // Reddit rechaza a menudo a las apps sin cuenta; con la identificación de Safari y,
+        // si hace falta, por old.reddit.com, suele responder.
+        let headers = ["User-Agent": Pinterest.userAgent, "Accept": "application/json"]
+        let data: Data
+        do {
+            data = try await get(endpoint("www.reddit.com"), source: .reddit, headers: headers)
+        } catch SourceError.blocked, SourceError.rateLimited {
+            data = try await get(endpoint("old.reddit.com"), source: .reddit, headers: headers)
+        }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let listing = try decoder.decode(RedditListing.self, from: data).data
