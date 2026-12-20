@@ -22,7 +22,7 @@ struct ScreenSpec {
 /// Todos los rectángulos están en píxeles de la imagen, con el origen arriba a la izquierda.
 enum SmartCrop {
     /// Carga una imagen ya rotada según su orientación EXIF y sin pasar de `maxPixel`.
-    static func loadImage(data: Data, maxPixel: Int = 8192) -> CGImage? {
+    static func loadImage(data: Data, maxPixel: Int = 6144) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -36,7 +36,10 @@ enum SmartCrop {
     static func suggest(for image: CGImage, aspect: CGFloat) async -> CGRect {
         let size = CGSize(width: image.width, height: image.height)
         let full = largestRect(aspect: aspect, in: size)
-        let focus = await Task.detached(priority: .userInitiated) { focusRegion(in: image) }.value
+        // Vision da el mismo resultado con ~1024 px y tarda mucho menos que con la imagen completa.
+        let focus = await Task.detached(priority: .userInitiated) {
+            focusRegion(in: downscaled(image, maxPixel: 1024) ?? image)
+        }.value
 
         guard let focus else {
             return CGRect(x: (size.width - full.width) / 2, y: (size.height - full.height) / 2,
@@ -65,6 +68,20 @@ enum SmartCrop {
             return objects.dropFirst().reduce(first.boundingBox) { $0.union($1.boundingBox) }
         }
         return nil
+    }
+
+    /// Copia reducida de la imagen (o `nil` si ya es pequeña).
+    static func downscaled(_ image: CGImage, maxPixel: Int) -> CGImage? {
+        let longest = max(image.width, image.height)
+        guard longest > maxPixel else { return nil }
+        let scale = CGFloat(maxPixel) / CGFloat(longest)
+        let w = Int(CGFloat(image.width) * scale), h = Int(CGFloat(image.height) * scale)
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        ctx.interpolationQuality = .medium
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return ctx.makeImage()
     }
 
     /// El rectángulo más grande con esa proporción que cabe en la imagen.

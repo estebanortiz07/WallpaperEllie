@@ -1,11 +1,16 @@
 import SwiftUI
 
-/// Imagen lista para recortar.
+/// Imagen lista para recortar. Se puede abrir primero con una vista previa pequeña
+/// y cargar la imagen completa mientras tanto.
 struct EditableImage: Identifiable {
+    typealias FullLoader = @Sendable (_ progress: @escaping @Sendable (Double) -> Void) async throws -> CGImage
+
     let id = UUID()
-    let image: CGImage
+    let preview: CGImage
     let title: String
     var sourceURL: String?
+    /// `nil` si `preview` ya es la imagen completa (por ejemplo, una foto importada).
+    var loadFull: FullLoader?
 }
 
 struct CropEditorView: View {
@@ -25,6 +30,10 @@ struct CropEditorView: View {
     @Environment(\.dismiss) private var dismiss
     let editable: EditableImage
 
+    @State private var image: CGImage
+    @State private var isFullQuality: Bool
+    @State private var progress: Double = 0
+    @State private var loadFailed = false
     @State private var screen = ScreenSpec(pixelSize: CGSize(width: 1179, height: 2556))
     @State private var crop: CGRect = .zero
     @State private var guides: Guides = .lock
@@ -32,7 +41,12 @@ struct CropEditorView: View {
     @State private var lastMagnification: CGFloat = 1
     @State private var isSaving = false
 
-    private var image: CGImage { editable.image }
+    init(editable: EditableImage) {
+        self.editable = editable
+        _image = State(initialValue: editable.preview)
+        _isFullQuality = State(initialValue: editable.loadFull == nil)
+    }
+
     private var imageSize: CGSize { CGSize(width: image.width, height: image.height) }
 
     /// Cuántos píxeles de la imagen hay por cada píxel de la pantalla (menos de 1 = se amplía).
@@ -73,7 +87,7 @@ struct CropEditorView: View {
                     }
                     .buttonStyle(.borderedProminent)
                 }
-                .disabled(isSaving || crop == .zero)
+                .disabled(isSaving || crop == .zero || !isFullQuality)
                 .padding(.horizontal)
                 .padding(.bottom, 8)
             }
@@ -90,7 +104,9 @@ struct CropEditorView: View {
         }
         .task {
             screen = ScreenSpec.current
+            // El encuadre se calcula sobre la vista previa, así aparece enseguida.
             crop = await SmartCrop.suggest(for: image, aspect: screen.aspect)
+            await loadFullQuality()
         }
     }
 
@@ -121,7 +137,21 @@ struct CropEditorView: View {
 
     private var qualityLabel: some View {
         Group {
-            if crop == .zero {
+            if loadFailed {
+                Label("No se pudo descargar en alta calidad", systemImage: "wifi.exclamationmark")
+                    .foregroundStyle(.orange)
+            } else if !isFullQuality {
+                HStack(spacing: 8) {
+                    if progress > 0 {
+                        ProgressView(value: progress).frame(width: 80)
+                        Text("Alta calidad… \(Int(progress * 100)) %")
+                    } else {
+                        ProgressView().controlSize(.small)
+                        Text("Descargando en alta calidad…")
+                    }
+                }
+                .foregroundStyle(.secondary)
+            } else if crop == .zero {
                 Label("Buscando el mejor encuadre…", systemImage: "sparkle.magnifyingglass")
                     .foregroundStyle(.secondary)
             } else if detail < 0.7 {
@@ -174,6 +204,32 @@ struct CropEditorView: View {
         let height = width / screen.aspect
         let rect = CGRect(x: crop.midX - width / 2, y: crop.midY - height / 2, width: width, height: height)
         crop = SmartCrop.clamp(rect, to: imageSize)
+    }
+
+    // MARK: - Carga
+
+    /// Cambia la vista previa por la imagen completa sin mover el encuadre.
+    private func loadFullQuality() async {
+        guard let loadFull = editable.loadFull else { return }
+        do {
+            let full = try await loadFull { value in
+                Task { @MainActor in progress = value }
+            }
+            let preview = image
+            let sx = CGFloat(full.width) / CGFloat(preview.width)
+            let sy = CGFloat(full.height) / CGFloat(preview.height)
+            let fullSize = CGSize(width: full.width, height: full.height)
+            let maxSize = SmartCrop.largestRect(aspect: screen.aspect, in: fullSize)
+            let width = min(crop.width * sx, maxSize.width)
+            let height = width / screen.aspect
+            let rect = CGRect(x: crop.midX * sx - width / 2, y: crop.midY * sy - height / 2,
+                              width: width, height: height)
+            image = full
+            crop = SmartCrop.clamp(rect, to: fullSize)
+            isFullQuality = true
+        } catch {
+            if !Task.isCancelled { loadFailed = true }
+        }
     }
 
     // MARK: - Acciones

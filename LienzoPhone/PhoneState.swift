@@ -132,10 +132,83 @@ final class PhoneExploreModel {
         var title: String { self == .portrait ? "Verticales" : "Horizontales" }
     }
 
+    /// Temas rápidos: búsquedas en inglés, que es como etiqueta Wallhaven.
+    enum Topic: String, CaseIterable, Identifiable {
+        case all, nature, landscape, space, city, minimal, abstract, dark, ocean, mountains,
+             cars, architecture, animals, games
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .all: return "Todo"
+            case .nature: return "Naturaleza"
+            case .landscape: return "Paisajes"
+            case .space: return "Espacio"
+            case .city: return "Ciudad"
+            case .minimal: return "Minimalista"
+            case .abstract: return "Abstracto"
+            case .dark: return "Oscuro"
+            case .ocean: return "Mar"
+            case .mountains: return "Montañas"
+            case .cars: return "Autos"
+            case .architecture: return "Arquitectura"
+            case .animals: return "Animales"
+            case .games: return "Videojuegos"
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .all: return "square.grid.2x2"
+            case .nature: return "leaf"
+            case .landscape: return "photo"
+            case .space: return "moon.stars"
+            case .city: return "building.2"
+            case .minimal: return "circle.lefthalf.filled"
+            case .abstract: return "scribble.variable"
+            case .dark: return "moon"
+            case .ocean: return "water.waves"
+            case .mountains: return "mountain.2"
+            case .cars: return "car"
+            case .architecture: return "building.columns"
+            case .animals: return "pawprint"
+            case .games: return "gamecontroller"
+            }
+        }
+
+        var query: String {
+            switch self {
+            case .all: return ""
+            case .nature: return "nature"
+            case .landscape: return "landscape"
+            case .space: return "space"
+            case .city: return "city"
+            case .minimal: return "minimalism"
+            case .abstract: return "abstract"
+            case .dark: return "dark"
+            case .ocean: return "sea"
+            case .mountains: return "mountains"
+            case .cars: return "car"
+            case .architecture: return "architecture"
+            case .animals: return "animals"
+            case .games: return "video games"
+            }
+        }
+    }
+
     var mode: Mode = .portrait
+    var topic: Topic = .all
     var text = ""
     var sorting: WallhavenQuery.Sorting = .toplist
-    var anime = true
+    /// En vertical, el top de Wallhaven es casi todo anime: por defecto lo dejamos fuera.
+    var animePortrait = false
+    var animeLandscape = true
+
+    /// Si se incluye anime en el modo actual.
+    var includeAnime: Bool {
+        get { mode == .portrait ? animePortrait : animeLandscape }
+        set { if mode == .portrait { animePortrait = newValue } else { animeLandscape = newValue } }
+    }
     /// Tamaño de la pantalla en píxeles; los fondos verticales deben llegar al menos a esto
     /// para verse nítidos.
     var screenPixels = CGSize(width: 1179, height: 2556)
@@ -150,10 +223,12 @@ final class PhoneExploreModel {
 
     private var query: WallhavenQuery {
         var q = WallhavenQuery()
-        q.text = text
+        q.text = [text.trimmingCharacters(in: .whitespaces), topic.query]
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
         q.sorting = sorting
         q.general = true
-        q.anime = anime
+        q.anime = includeAnime
         q.people = false
         switch mode {
         case .portrait:
@@ -202,13 +277,61 @@ final class PhoneExploreModel {
         }
     }
 
-    /// Descarga la imagen completa para editarla.
-    func loadFullImage(_ item: WallhavenItem) async throws -> CGImage {
+    /// Miniatura con la proporción real. Casi siempre sale de la caché, porque la
+    /// cuadrícula ya la mostró, así que el editor se abre al instante con ella.
+    func loadPreview(_ item: WallhavenItem) async throws -> CGImage {
+        guard let url = URL(string: item.thumbs.original) else { throw PhoneError.badImage }
+        let data = try await ImageDownloader.data(from: url)
+        return try await ImageDownloader.decode(data)
+    }
+
+    /// Imagen completa, con progreso. La decodificación va fuera del hilo principal
+    /// para que la interfaz no se congele.
+    func loadFullImage(_ item: WallhavenItem, progress: @escaping @Sendable (Double) -> Void) async throws -> CGImage {
         guard let url = URL(string: item.path) else { throw PhoneError.badImage }
+        let data = try await ImageDownloader.data(from: url, progress: progress)
+        return try await ImageDownloader.decode(data)
+    }
+}
+
+// MARK: - Descargas
+
+enum ImageDownloader {
+    static func data(from url: URL, progress: (@Sendable (Double) -> Void)? = nil) async throws -> Data {
         var request = URLRequest(url: url)
         request.setValue("Lienzo/1.0", forHTTPHeaderField: "User-Agent")
-        let (data, _) = try await URLSession.shared.data(for: request)
-        guard let image = SmartCrop.loadImage(data: data) else { throw PhoneError.badImage }
+        let delegate = progress.map(ProgressDelegate.init)
+        let (data, response) = try await URLSession.shared.data(for: request, delegate: delegate)
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw WallhavenError.http(http.statusCode)
+        }
+        return data
+    }
+
+    static func decode(_ data: Data) async throws -> CGImage {
+        let image = await Task.detached(priority: .userInitiated) { SmartCrop.loadImage(data: data) }.value
+        guard let image else { throw PhoneError.badImage }
         return image
+    }
+}
+
+/// Informa del avance de una descarga (como mucho cada 2 %).
+private final class ProgressDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let onProgress: @Sendable (Double) -> Void
+    private var observation: NSKeyValueObservation?
+    private var lastReported = 0.0
+
+    init(_ onProgress: @escaping @Sendable (Double) -> Void) {
+        self.onProgress = onProgress
+    }
+
+    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
+        observation = task.progress.observe(\.fractionCompleted) { [weak self] progress, _ in
+            guard let self else { return }
+            let value = progress.fractionCompleted
+            guard value - self.lastReported >= 0.02 || value >= 1 else { return }
+            self.lastReported = value
+            self.onProgress(value)
+        }
     }
 }

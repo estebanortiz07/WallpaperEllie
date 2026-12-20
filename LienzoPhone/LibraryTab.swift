@@ -87,11 +87,11 @@ struct LibraryTab: View {
         Task {
             defer { self.pickerItem = nil }
             guard let data = try? await pickerItem.loadTransferable(type: Data.self),
-                  let image = SmartCrop.loadImage(data: data) else {
+                  let image = try? await ImageDownloader.decode(data) else {
                 state.errorMessage = PhoneError.badImage.localizedDescription
                 return
             }
-            editing = EditableImage(image: image, title: "Foto importada")
+            editing = EditableImage(preview: image, title: "Foto importada")
         }
     }
 }

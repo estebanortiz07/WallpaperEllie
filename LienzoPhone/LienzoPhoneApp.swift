@@ -4,6 +4,12 @@ import SwiftUI
 struct LienzoPhoneApp: App {
     @State private var state = PhoneState()
 
+    init() {
+        // La caché por defecto es diminuta: con esta, las miniaturas y los fondos ya vistos
+        // salen del disco en vez de volver a descargarse.
+        URLCache.shared = URLCache(memoryCapacity: 64 * 1024 * 1024, diskCapacity: 512 * 1024 * 1024)
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()

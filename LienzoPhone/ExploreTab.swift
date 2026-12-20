@@ -18,6 +18,8 @@ struct ExploreTab: View {
                     }
                     .pickerStyle(.segmented)
 
+                    topicChips(model: model)
+
                     if model.mode == .landscape {
                         Label("Solo en 4K o más: al recortar en vertical se usa una parte de la imagen.",
                               systemImage: "crop")
@@ -58,7 +60,7 @@ struct ExploreTab: View {
                         Picker("Orden", selection: $model.sorting) {
                             ForEach(WallhavenQuery.Sorting.allCases) { Text($0.title).tag($0) }
                         }
-                        Toggle("Incluir anime", isOn: $model.anime)
+                        Toggle("Incluir anime", isOn: $model.includeAnime)
                     } label: {
                         Image(systemName: "line.3.horizontal.decrease.circle")
                     }
@@ -66,7 +68,9 @@ struct ExploreTab: View {
             }
             .onChange(of: model.mode) { reload() }
             .onChange(of: model.sorting) { reload() }
-            .onChange(of: model.anime) { reload() }
+            .onChange(of: model.animePortrait) { reload() }
+            .onChange(of: model.animeLandscape) { reload() }
+            .onChange(of: model.topic) { reload() }
             .refreshable { await model.search() }
             .task {
                 let pixels = ScreenSpec.current.pixelSize
@@ -78,6 +82,26 @@ struct ExploreTab: View {
                     .environment(state)
             }
         }
+    }
+
+    private func topicChips(model: PhoneExploreModel) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(PhoneExploreModel.Topic.allCases) { topic in
+                    let selected = model.topic == topic
+                    Button { model.topic = topic } label: {
+                        Label(topic.title, systemImage: topic.icon)
+                            .font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .foregroundStyle(selected ? Color.white : Color.primary)
+                            .background(selected ? Color.accentColor : Color.secondary.opacity(0.15), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .scrollClipDisabled()
     }
 
     private func card(_ item: WallhavenItem, landscape: Bool) -> some View {
@@ -125,12 +149,17 @@ struct ExploreTab: View {
     private func open(_ item: WallhavenItem) {
         loadTask?.cancel()
         loadingID = item.id
+        let model = state.explore
         loadTask = Task {
             do {
-                let image = try await state.explore.loadFullImage(item)
+                // La miniatura ya está en caché: el editor se abre al instante con ella
+                // y la imagen completa se descarga mientras ajustas el encuadre.
+                let preview = try await model.loadPreview(item)
                 guard !Task.isCancelled else { return }
                 loadingID = nil
-                editing = EditableImage(image: image, title: "Wallhaven \(item.id)", sourceURL: item.url)
+                editing = EditableImage(preview: preview, title: "Wallhaven \(item.id)", sourceURL: item.url) { progress in
+                    try await model.loadFullImage(item, progress: progress)
+                }
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError),
                       (error as? URLError)?.code != .cancelled else { return }
