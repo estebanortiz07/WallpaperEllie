@@ -33,13 +33,17 @@ enum SmartCrop {
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
-    static func suggest(for image: CGImage, aspect: CGFloat) async -> CGRect {
+    /// `priority`: el editor pasa delante de las tarjetas de la cuadrícula.
+    /// Si la tarea se cancela antes de que Vision llegue a mirar la imagen, devuelve el recorte centrado.
+    static func suggest(for image: CGImage, aspect: CGFloat,
+                        priority: Operation.QueuePriority = .veryHigh) async -> CGRect {
         let size = CGSize(width: image.width, height: image.height)
         let full = largestRect(aspect: aspect, in: size)
         // Vision da el mismo resultado con ~1024 px y tarda mucho menos que con la imagen completa.
-        let focus = await Task.detached(priority: .userInitiated) {
+        // Va en su propia cola, de una en una: varias a la vez bloqueaban el resto de la app.
+        let focus = await ImageWork.run(.vision, priority: priority) {
             focusRegion(in: downscaled(image, maxPixel: 1024) ?? image)
-        }.value
+        }
 
         guard let focus else {
             return CGRect(x: (size.width - full.width) / 2, y: (size.height - full.height) / 2,
@@ -100,6 +104,21 @@ enum SmartCrop {
         r.origin.x = min(max(0, r.minX), size.width - r.width)
         r.origin.y = min(max(0, r.minY), size.height - r.height)
         return r
+    }
+
+    /// Copia recortada, reducida si pasa de `maxHeight`. Es una imagen nueva: no retiene en memoria
+    /// la imagen grande de la que sale (`cropping(to:)` sí lo hace).
+    static func crop(_ image: CGImage, to rect: CGRect, maxHeight: Int) -> CGImage? {
+        guard let cropped = image.cropping(to: rect.integral) else { return nil }
+        let scale = min(1, CGFloat(maxHeight) / CGFloat(max(cropped.height, 1)))
+        let w = max(1, Int((CGFloat(cropped.width) * scale).rounded()))
+        let h = max(1, Int((CGFloat(cropped.height) * scale).rounded()))
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return ctx.makeImage()
     }
 
     /// Recorta y escala al tamaño exacto de la pantalla.

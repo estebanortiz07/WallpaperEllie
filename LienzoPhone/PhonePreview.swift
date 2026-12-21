@@ -6,10 +6,11 @@ import UIKit
 /// Se hacen en dos pasos:
 /// 1. Al instante, con la miniatura de Wallhaven (300 px): sirve para decidir el recorte
 ///    con Vision y para enseñar algo mientras tanto, aunque se ve borroso.
-/// 2. Con la imagen completa, reducida a 2400 px: el recorte queda nítido en la tarjeta.
+/// 2. Si la tarjeta se queda en pantalla, con la imagen completa: el recorte queda nítido.
 ///    La imagen completa queda en la caché de URLs, así que el editor la abre al momento.
 ///
-/// Con el Modo de datos reducidos del iPhone activado se queda en el primer paso.
+/// Todo el trabajo pesado va en colas limitadas (`ImageWork`) y se cancela cuando la tarjeta
+/// sale de la pantalla. Con el Modo de datos reducidos del iPhone activado se queda en el paso 1.
 @MainActor
 final class PhonePreviews {
     static let shared = PhonePreviews()
@@ -19,15 +20,19 @@ final class PhonePreviews {
         let isSharp: Bool
     }
 
+    /// Alto de las vistas previas nítidas, en píxeles: de sobra para una tarjeta de un tercio
+    /// del ancho de la pantalla a 3x, y unas 6 veces menos memoria que la imagen completa.
+    nonisolated static let sharpHeight = 1000
+
     private let cache: NSCache<NSString, PreviewBox> = {
         let c = NSCache<NSString, PreviewBox>()
-        c.totalCostLimit = 180 * 1024 * 1024
+        c.totalCostLimit = 120 * 1024 * 1024
         return c
     }()
     /// Recorte elegido para cada fondo, normalizado (0…1, origen arriba a la izquierda).
     private var crops: [String: CGRect] = [:]
-    /// Pocas descargas completas a la vez, para que las tarjetas visibles terminen pronto.
-    private let limiter = AsyncLimiter(3)
+    /// Dos descargas completas a la vez; las tarjetas que llegan las últimas pasan primero.
+    private let limiter = AsyncLimiter(2)
 
     /// Proporción de la pantalla (≈ 0.46).
     var aspect: CGFloat = 1179.0 / 2556.0
@@ -37,9 +42,12 @@ final class PhonePreviews {
     /// Paso 1: recorte desde la miniatura.
     func quick(_ item: RemoteWallpaper) async -> Preview? {
         if let hit = cached(item.id) { return hit }
-        guard let thumb = await ThumbnailCache.shared.image(for: item.thumbURL)?.cgImage else { return nil }
-        let rect = await cropRect(for: item, in: thumb)
-        guard let cropped = thumb.cropping(to: rect.integral) else { return nil }
+        guard let thumb = await ThumbnailCache.shared.image(for: item.thumbURL)?.cgImage,
+              !Task.isCancelled,
+              let rect = await cropRect(for: item, in: thumb),
+              let cropped = thumb.cropping(to: rect.integral) else { return nil }
+        // Puede que mientras tanto ya haya llegado la nítida: no la tapamos con la borrosa.
+        if let hit = cached(item.id) { return hit }
         let preview = Preview(image: UIImage(cgImage: cropped), isSharp: false)
         store(preview, for: item.id)
         return preview
@@ -48,36 +56,47 @@ final class PhonePreviews {
     /// Paso 2: recorte desde la imagen completa. `nil` si se canceló o no hubo red.
     func sharp(_ item: RemoteWallpaper) async -> Preview? {
         if let hit = cached(item.id), hit.isSharp { return hit }
-        await limiter.acquire()
-        defer { Task { await limiter.release() } }
-        guard !Task.isCancelled else { return nil }
+        // Solo para las tarjetas que se quedan a la vista: al hacer scroll rápido no se descarga nada.
+        try? await Task.sleep(for: .milliseconds(350))
+        guard !Task.isCancelled, await limiter.acquire() else { return nil }
+        let preview = await loadSharp(item)
+        await limiter.release()
+        return preview
+    }
 
+    private func loadSharp(_ item: RemoteWallpaper) async -> Preview? {
+        if let hit = cached(item.id), hit.isSharp { return hit }
         guard let data = try? await ImageDownloader.data(from: item.fullURL, allowLowDataMode: false),
               !Task.isCancelled else { return nil }
-        let image = await Task.detached(priority: .userInitiated) {
-            SmartCrop.loadImage(data: data, maxPixel: 2400)
-        }.value
-        guard let image, !Task.isCancelled else { return nil }
 
-        let rect = await cropRect(for: item, in: image)
-        guard let cropped = image.cropping(to: rect.integral) else { return nil }
+        // Se decodifica ya reducida (JPEG lo hace sin pasar por el tamaño completo), con el alto justo.
+        let height = Self.sharpHeight
+        let maxPixel = Int((CGFloat(height) * max(item.aspect, 1)).rounded(.up)) + 16
+        guard let image = await ImageWork.run(.preview, { SmartCrop.loadImage(data: data, maxPixel: maxPixel) }),
+              !Task.isCancelled,
+              let rect = await cropRect(for: item, in: image),
+              let cropped = await ImageWork.run(.preview, { SmartCrop.crop(image, to: rect, maxHeight: height) })
+        else { return nil }
+
         let preview = Preview(image: UIImage(cgImage: cropped), isSharp: true)
         store(preview, for: item.id)
         return preview
     }
 
     /// Mismo recorte inteligente que el editor; se calcula una vez y se reutiliza a cualquier tamaño.
-    private func cropRect(for item: RemoteWallpaper, in image: CGImage) async -> CGRect {
+    /// `nil` si se canceló antes de saberlo.
+    private func cropRect(for item: RemoteWallpaper, in image: CGImage) async -> CGRect? {
         let size = CGSize(width: image.width, height: image.height)
         if let n = crops[item.id] {
-            let rect = CGRect(x: n.minX * size.width, y: n.minY * size.height,
-                              width: n.width * size.width, height: n.height * size.height)
-            // Por si el redondeo cambia la proporción, se rehace con el tamaño exacto.
+            // Se rehace con el tamaño exacto de esta imagen, centrado en el mismo punto.
             let exact = SmartCrop.largestRect(aspect: aspect, in: size)
-            return SmartCrop.clamp(CGRect(x: rect.midX - exact.width / 2, y: rect.midY - exact.height / 2,
+            let center = CGPoint(x: n.midX * size.width, y: n.midY * size.height)
+            return SmartCrop.clamp(CGRect(x: center.x - exact.width / 2, y: center.y - exact.height / 2,
                                           width: exact.width, height: exact.height), to: size)
         }
-        let rect = await SmartCrop.suggest(for: image, aspect: aspect)
+        // Prioridad baja: si se abre el editor, su recorte pasa delante.
+        let rect = await SmartCrop.suggest(for: image, aspect: aspect, priority: .low)
+        guard !Task.isCancelled else { return nil }
         crops[item.id] = CGRect(x: rect.minX / size.width, y: rect.minY / size.height,
                                 width: rect.width / size.width, height: rect.height / size.height)
         return rect
@@ -96,26 +115,42 @@ private final class PreviewBox {
 }
 
 /// Deja pasar como mucho `limit` tareas a la vez; las demás esperan su turno.
+/// Atiende primero a la última que llegó (la tarjeta que acabas de ver) y, si una tarea
+/// que espera se cancela, deja la cola sin consumir turno: `acquire()` devuelve `false`.
 actor AsyncLimiter {
     private var available: Int
-    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var waiting: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
 
     init(_ limit: Int) { available = limit }
 
-    func acquire() async {
+    /// `true` si consiguió turno; entonces hay que llamar a `release()` al terminar.
+    func acquire() async -> Bool {
+        if Task.isCancelled { return false }
         if available > 0 {
             available -= 1
-            return
+            return true
         }
-        await withCheckedContinuation { waiting.append($0) }
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                waiting.append((id, continuation))
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id) }
+        }
     }
 
     func release() {
         if waiting.isEmpty {
             available += 1
         } else {
-            waiting.removeFirst().resume()
+            waiting.removeLast().continuation.resume(returning: true)
         }
+    }
+
+    private func cancelWaiter(_ id: UUID) {
+        guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
+        waiting.remove(at: index).continuation.resume(returning: false)
     }
 }
 
@@ -148,7 +183,7 @@ struct PhonePreviewImage: View {
                 if preview == nil, let quick = await PhonePreviews.shared.quick(item) {
                     withAnimation(.easeOut(duration: 0.2)) { preview = quick }
                 }
-                guard preview?.isSharp != true else { return }
+                guard !Task.isCancelled, preview?.isSharp != true else { return }
                 if let sharp = await PhonePreviews.shared.sharp(item) {
                     withAnimation(.easeOut(duration: 0.25)) { preview = sharp }
                 }

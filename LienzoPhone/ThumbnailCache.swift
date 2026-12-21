@@ -46,23 +46,43 @@ final class ThumbnailCache {
         }
     }
 
-    /// Red (o disco) y decodificación fuera del hilo principal.
+    /// Red (o disco) y decodificación fuera del hilo principal, en la cola de miniaturas.
+    /// Si la red falla, lo intenta dos veces más antes de rendirse.
     private nonisolated static func load(_ url: URL, maxPixel: Int) async -> UIImage? {
-        let data: Data?
-        if url.isFileURL {
-            data = try? Data(contentsOf: url)
-        } else {
-            data = try? await ImageDownloader.data(from: url)
+        var data: Data?
+        if !url.isFileURL {
+            for attempt in 0..<3 {
+                if attempt > 0 { try? await Task.sleep(for: .milliseconds(800 * attempt)) }
+                do {
+                    data = try await ImageDownloader.data(from: url)
+                    break
+                } catch WallhavenError.http(let code) where code == 404 {
+                    return nil
+                } catch {
+                    continue
+                }
+            }
+            guard data != nil else { return nil }
         }
-        guard let data, let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
-        ]
-        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        return UIImage(cgImage: cg)
+        let downloaded = data
+        let cg = await ImageWork.run(.thumbnail) { () -> CGImage? in
+            // Los archivos locales se leen directamente desde disco, sin cargarlos enteros en memoria.
+            let source: CGImageSource?
+            if let downloaded {
+                source = CGImageSourceCreateWithData(downloaded as CFData, nil)
+            } else {
+                source = CGImageSourceCreateWithURL(url as CFURL, nil)
+            }
+            guard let source else { return nil }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            ]
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        }
+        return cg.map { UIImage(cgImage: $0) }
     }
 }
 

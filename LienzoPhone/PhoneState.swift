@@ -303,7 +303,8 @@ enum ImageDownloader {
     }
 
     static func decode(_ data: Data) async throws -> CGImage {
-        let image = await Task.detached(priority: .userInitiated) { SmartCrop.loadImage(data: data) }.value
+        // En su propia cola (no en la de Swift Concurrency) y por delante de todo lo demás.
+        let image = await ImageWork.run(.editor, priority: .veryHigh) { SmartCrop.loadImage(data: data) }
         guard let image else { throw PhoneError.badImage }
         return image
     }

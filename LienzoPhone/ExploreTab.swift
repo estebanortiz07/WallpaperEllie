@@ -11,7 +11,9 @@ struct ExploreTab: View {
         @Bindable var model = state.explore
         NavigationStack {
             ScrollView {
-                LazyVStack(spacing: 12, pinnedViews: []) {
+                // VStack normal: la cuadrícula ya es perezosa, y anidar dos contenedores
+                // perezosos hace que SwiftUI cree y destruya tarjetas de más al hacer scroll.
+                VStack(spacing: 12) {
                     Picker("Vista", selection: $model.style) {
                         ForEach(PhoneExploreModel.Style.allCases) { Text($0.title).tag($0) }
                     }
