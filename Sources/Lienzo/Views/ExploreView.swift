@@ -3,30 +3,39 @@ import SwiftUI
 struct ExploreView: View {
     @Environment(AppState.self) private var state
     @State private var selected: WallhavenItem?
+    @State private var searchTask: Task<Void, Never>?
 
     private let columns = [GridItem(.adaptive(minimum: 250), spacing: 16)]
 
     var body: some View {
         @Bindable var model = state.explore
         content
+            // Ocupa todo el alto: así la barra de filtros se queda arriba aunque no haya resultados.
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             // Los filtros flotan en cristal sobre la cuadrícula: las imágenes pasan por debajo.
             .safeAreaInset(edge: .top, spacing: 0) { filterBar(model: model) }
             .navigationTitle("Explorar")
             .navigationSubtitle(model.total > 0 ? "\(model.total.formatted()) fondos en Wallhaven" : "")
             .searchable(text: $model.query.text, prompt: "Buscar: paisaje, minimal, cyberpunk…")
-            .onSubmit(of: .search) { reload() }
+            .onSubmit(of: .search) { scheduleSearch() }
             .onChange(of: model.query) { old, new in
-                // Al escribir no buscamos en cada tecla; solo cuando cambian los filtros.
-                if old.text == new.text { reload() }
+                if old.text != new.text {
+                    // Mientras escribes, busca al hacer una pausa; al borrar (o tocar la ×),
+                    // vuelve al instante a los fondos de siempre.
+                    let cleared = new.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    scheduleSearch(after: cleared ? .zero : .milliseconds(600))
+                } else {
+                    scheduleSearch()
+                }
             }
             .toolbar {
                 ToolbarItem {
-                    Button { reload() } label: { Label("Recargar", systemImage: "arrow.clockwise") }
+                    Button { scheduleSearch() } label: { Label("Recargar", systemImage: "arrow.clockwise") }
                         .help("Recargar")
                 }
             }
             .task {
-                if model.items.isEmpty { await model.search(apiKey: state.wallhavenAPIKey) }
+                if model.items.isEmpty && !model.isLoading { await model.search(apiKey: state.wallhavenAPIKey) }
             }
             .sheet(item: $selected) { item in
                 RemoteDetailView(item: item)
@@ -45,13 +54,23 @@ struct ExploreView: View {
             } description: {
                 Text(error)
             } actions: {
-                Button("Reintentar") { reload() }
+                Button("Reintentar") { scheduleSearch() }
                     .glassButton(prominent: true)
             }
         } else if model.items.isEmpty {
-            ContentUnavailableView.search(text: model.query.text)
+            emptyState(model: model)
         } else {
             ScrollView {
+                if model.broadened {
+                    Label("No había nada con tus filtros: te mostramos todo lo que hay en Wallhaven.",
+                          systemImage: "wand.and.stars")
+                        .font(.callout)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .glassSurface(Capsule())
+                        .padding(.top, 16)
+                        .transition(.opacity)
+                }
                 LazyVGrid(columns: columns, spacing: 16) {
                     ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
                         RemoteCard(item: item) { selected = item }
@@ -72,56 +91,88 @@ struct ExploreView: View {
         }
     }
 
-    private func filterBar(model: ExploreModel) -> some View {
-        @Bindable var model = model
-        return ScrollView(.horizontal, showsIndicators: false) {
-            GlassGroup(spacing: 8) {
-                HStack(spacing: 8) {
-                    filterMenu(model.query.sorting.title, systemImage: "arrow.up.arrow.down") {
-                        Picker("Orden", selection: $model.query.sorting) {
-                            ForEach(WallhavenQuery.Sorting.allCases) { Text($0.title).tag($0) }
-                        }
-                    }
-                    if model.query.sorting == .toplist {
-                        filterMenu(model.query.topRange.title, systemImage: "calendar") {
-                            Picker("Periodo", selection: $model.query.topRange) {
-                                ForEach(WallhavenQuery.TopRange.allCases) { Text($0.title).tag($0) }
-                            }
-                        }
-                        .transition(.scale(scale: 0.8).combined(with: .opacity))
-                    }
-                    filterMenu(model.query.minResolution.title, systemImage: "4k.tv") {
-                        Picker("Resolución", selection: $model.query.minResolution) {
-                            ForEach(WallhavenQuery.MinResolution.allCases) { Text($0.title).tag($0) }
-                        }
-                    }
-                    filterMenu(model.query.ratio.title, systemImage: "aspectratio") {
-                        Picker("Proporción", selection: $model.query.ratio) {
-                            ForEach(WallhavenQuery.Ratio.allCases) { Text($0.title).tag($0) }
-                        }
-                    }
-
-                    Rectangle().fill(.separator).frame(width: 1, height: 20).padding(.horizontal, 4)
-
-                    GlassChip(title: "General", systemImage: "mountain.2", isOn: model.query.general) {
-                        model.query.general.toggle()
-                    }
-                    GlassChip(title: "Anime", systemImage: "sparkles", isOn: model.query.anime) {
-                        model.query.anime.toggle()
-                    }
-                    GlassChip(title: "Personas", systemImage: "person", isOn: model.query.people) {
-                        model.query.people.toggle()
-                    }
-                    GlassChip(title: "Sugerente", systemImage: "eye.slash", isOn: model.query.sketchy) {
-                        model.query.sketchy.toggle()
-                    }
-                    .help("Incluye contenido «sketchy» de Wallhaven")
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 10)
+    @ViewBuilder
+    private func emptyState(model: ExploreModel) -> some View {
+        if model.hasText {
+            ContentUnavailableView {
+                Label("Nada sobre «\(model.query.text.trimmingCharacters(in: .whitespaces))»", systemImage: "magnifyingglass")
+            } description: {
+                Text("Wallhaven no tiene fondos de este tema, ni quitando los filtros. Prueba con otra palabra: en inglés suele haber más.")
+            } actions: {
+                Button("Borrar búsqueda") { model.query.text = "" }
+                    .glassButton(prominent: true)
+            }
+        } else {
+            ContentUnavailableView {
+                Label("Sin resultados con estos filtros", systemImage: "line.3.horizontal.decrease.circle")
+            } description: {
+                Text("Prueba otra combinación de categorías, resolución o proporción.")
+            } actions: {
+                Button("Restablecer filtros") { model.resetFilters() }
+                    .glassButton(prominent: true)
             }
         }
+    }
+
+    private func filterBar(model: ExploreModel) -> some View {
+        @Bindable var model = model
+        // Si la ventana es estrecha, las píldoras pasan a una segunda línea en vez de cortarse.
+        return GlassGroup(spacing: 8) {
+            FlowLayout(spacing: 8, lineSpacing: 8) {
+                filterMenu(model.query.sorting.title, systemImage: "arrow.up.arrow.down") {
+                    Picker("Orden", selection: $model.query.sorting) {
+                        ForEach(WallhavenQuery.Sorting.allCases) { Text($0.title).tag($0) }
+                    }
+                }
+                if model.query.sorting == .toplist {
+                    filterMenu(model.query.topRange.title, systemImage: "calendar") {
+                        Picker("Periodo", selection: $model.query.topRange) {
+                            ForEach(WallhavenQuery.TopRange.allCases) { Text($0.title).tag($0) }
+                        }
+                    }
+                }
+                filterMenu(model.query.minResolution.title, systemImage: "4k.tv") {
+                    Picker("Resolución", selection: $model.query.minResolution) {
+                        ForEach(WallhavenQuery.MinResolution.allCases) { Text($0.title).tag($0) }
+                    }
+                }
+                filterMenu(model.query.ratio.title, systemImage: "aspectratio") {
+                    Picker("Proporción", selection: $model.query.ratio) {
+                        ForEach(WallhavenQuery.Ratio.allCases) { Text($0.title).tag($0) }
+                    }
+                }
+                GlassChip(title: "General", systemImage: "mountain.2", isOn: model.query.general) {
+                    model.query.general.toggle()
+                }
+                GlassChip(title: "Anime", systemImage: "sparkles", isOn: model.query.anime) {
+                    model.query.anime.toggle()
+                }
+                GlassChip(title: "Personas", systemImage: "person", isOn: model.query.people) {
+                    model.query.people.toggle()
+                }
+                GlassChip(title: "Sugerente", systemImage: "eye.slash", isOn: model.query.sketchy) {
+                    model.query.sketchy.toggle()
+                }
+                .help("Incluye contenido «sketchy» de Wallhaven")
+                if !model.filtersAreDefault {
+                    Button { withAnimation(.snappy) { model.resetFilters() } } label: {
+                        Label("Restablecer", systemImage: "arrow.uturn.backward")
+                            .font(.callout.weight(.medium))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .glassSurface(Capsule(), interactive: true)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Volver a los filtros de siempre")
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 10)
+        }
         .animation(.snappy(duration: 0.25), value: model.query.sorting)
+        .animation(.snappy(duration: 0.25), value: model.filtersAreDefault)
     }
 
     /// Desplegable de filtro con forma de píldora de cristal; muestra la opción elegida.
@@ -130,17 +181,35 @@ struct ExploreView: View {
         Menu {
             content().pickerStyle(.inline)
         } label: {
-            Label(title, systemImage: systemImage)
-                .font(.callout.weight(.medium))
+            HStack(spacing: 6) {
+                Image(systemName: systemImage)
+                Text(title)
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+            }
+            .font(.callout.weight(.medium))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .glassSurface(Capsule(), interactive: true)
+            .contentShape(Capsule())
         }
         .menuStyle(.button)
-        .menuIndicator(.visible)
-        .glassButton()
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
         .fixedSize()
     }
 
-    private func reload() {
-        Task { await state.explore.search(apiKey: state.wallhavenAPIKey) }
+    /// Una sola búsqueda a la vez: la nueva cancela la anterior (y la descarga en curso).
+    private func scheduleSearch(after delay: Duration = .zero) {
+        searchTask?.cancel()
+        searchTask = Task {
+            if delay > .zero {
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled else { return }
+            }
+            await state.explore.search(apiKey: state.wallhavenAPIKey)
+        }
     }
 }
 
@@ -209,7 +278,8 @@ struct RemoteCard: View {
             .clipShape(shape)
             .contentShape(shape)
             .scaleEffect(hovering ? 1.02 : 1)
-            .shadow(color: .black.opacity(hovering ? 0.28 : 0.1), radius: hovering ? 16 : 4, y: hovering ? 8 : 2)
+            // Sin sombra en reposo: con decenas de tarjetas, las sombras encarecen el scroll.
+            .shadow(color: hovering ? Color.black.opacity(0.28) : Color.clear, radius: hovering ? 16 : 0, y: hovering ? 8 : 0)
             .animation(.spring(duration: 0.3, bounce: 0.25), value: hovering)
             .animation(.spring(duration: 0.3), value: isSaved)
             .onHover { hovering = $0 }

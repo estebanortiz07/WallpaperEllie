@@ -207,7 +207,8 @@ struct LocalCard: View {
                     }
                 }
                 .scaleEffect(hovering ? 1.02 : 1)
-                .shadow(color: .black.opacity(hovering ? 0.28 : 0.1), radius: hovering ? 16 : 4, y: hovering ? 8 : 2)
+                // Sin sombra en reposo: con decenas de tarjetas, las sombras encarecen el scroll.
+                .shadow(color: hovering ? Color.black.opacity(0.28) : Color.clear, radius: hovering ? 16 : 0, y: hovering ? 8 : 0)
 
             HStack(spacing: 6) {
                 Text(wallpaper.title)

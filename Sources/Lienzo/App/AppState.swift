@@ -360,6 +360,8 @@ final class ExploreModel {
     private(set) var isLoading = false
     private(set) var total = 0
     var error: String?
+    /// Una búsqueda de texto no dio nada con los filtros elegidos y se repitió sin ellos.
+    private(set) var broadened = false
 
     @ObservationIgnored private var page = 0
     @ObservationIgnored private var lastPage = 1
@@ -368,13 +370,52 @@ final class ExploreModel {
 
     var canLoadMore: Bool { page < lastPage }
 
+    var hasText: Bool { !query.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    /// Los filtros son los de siempre (sin contar el texto buscado).
+    var filtersAreDefault: Bool {
+        var q = query
+        q.text = ""
+        return q == WallhavenQuery()
+    }
+
+    func resetFilters() {
+        let text = query.text
+        query = WallhavenQuery()
+        query.text = text
+    }
+
+    /// La misma búsqueda con todo abierto: cualquier resolución, proporción y categoría, por relevancia.
+    private var broadQuery: WallhavenQuery {
+        var q = query
+        q.sorting = .relevance
+        q.minResolution = .any
+        q.minResolutionOverride = nil
+        q.ratio = .any
+        q.general = true
+        q.anime = true
+        q.people = true
+        return q
+    }
+
+    private var activeQuery: WallhavenQuery { broadened ? broadQuery : query }
+
     func search(apiKey: String) async {
         generation += 1
+        let gen = generation
         page = 0
         lastPage = 1
         seed = nil
+        total = 0
+        broadened = false
         items = []
-        await load(page: 1, generation: generation, apiKey: apiKey)
+        await load(page: 1, generation: gen, apiKey: apiKey)
+        // Tema poco común: antes de enseñar «sin resultados», se busca en todo Wallhaven.
+        if gen == generation, !Task.isCancelled, items.isEmpty, error == nil, hasText, broadQuery != query {
+            broadened = true
+            await load(page: 1, generation: gen, apiKey: apiKey)
+            if gen == generation, items.isEmpty { broadened = false }
+        }
     }
 
     func loadMore(apiKey: String) async {
@@ -387,7 +428,7 @@ final class ExploreModel {
         error = nil
         defer { if gen == generation { isLoading = false } }
         do {
-            let response = try await WallhavenClient.search(query, page: requested, seed: seed, apiKey: apiKey)
+            let response = try await WallhavenClient.search(activeQuery, page: requested, seed: seed, apiKey: apiKey)
             guard gen == generation else { return } // llegó una búsqueda más nueva
             let known = Set(items.map(\.id))
             items.append(contentsOf: response.data.filter { !known.contains($0.id) })
@@ -396,6 +437,8 @@ final class ExploreModel {
             total = response.meta.total
             seed = response.meta.seed ?? seed
         } catch is CancellationError {
+            return
+        } catch let e as URLError where e.code == .cancelled {
             return
         } catch {
             if gen == generation { self.error = error.localizedDescription }
