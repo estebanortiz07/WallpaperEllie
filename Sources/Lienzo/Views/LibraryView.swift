@@ -33,7 +33,7 @@ struct LibraryView: View {
         }
     }
 
-    private let columns = [GridItem(.adaptive(minimum: 220), spacing: 14)]
+    private let columns = [GridItem(.adaptive(minimum: 240), spacing: 16)]
 
     private var items: [Wallpaper] {
         var result = state.library.items
@@ -63,10 +63,11 @@ struct LibraryView: View {
                 emptyState
             } else {
                 ScrollView {
-                    LazyVGrid(columns: columns, spacing: 14) {
+                    LazyVGrid(columns: columns, spacing: 18) {
                         ForEach(items) { LocalCard(wallpaper: $0) }
                     }
-                    .padding(16)
+                    .padding(20)
+                    .animation(.spring(duration: 0.35), value: items)
                 }
             }
         }
@@ -91,14 +92,26 @@ struct LibraryView: View {
         } isTargeted: { dropTargeted = $0 }
         .overlay {
             if dropTargeted {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [10, 6]))
-                    .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
-                    .overlay { Label("Suelta para importar", systemImage: "square.and.arrow.down").font(.title2) }
-                    .padding(10)
-                    .allowsHitTesting(false)
+                ZStack {
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2.5, dash: [10, 7]))
+                        .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    VStack(spacing: 10) {
+                        Image(systemName: "square.and.arrow.down.on.square")
+                            .font(.system(size: 40, weight: .medium))
+                            .symbolEffect(.bounce, value: dropTargeted)
+                        Text("Suelta para importar").font(.title3.weight(.semibold))
+                    }
+                    .padding(.horizontal, 36)
+                    .padding(.vertical, 26)
+                    .glassSurface(RoundedRectangle(cornerRadius: 26, style: .continuous))
+                }
+                .padding(14)
+                .allowsHitTesting(false)
+                .transition(.opacity.combined(with: .scale(scale: 0.98)))
             }
         }
+        .animation(.spring(duration: 0.3), value: dropTargeted)
     }
 
     @ViewBuilder
@@ -118,6 +131,7 @@ struct LibraryView: View {
                     Text("Arrastra aquí videos MP4/MOV o carpetas de proyectos de video de Wallpaper Engine.")
                 } actions: {
                     Button("Importar…") { state.showImporter = true }
+                        .glassButton(prominent: true)
                 }
             case .all:
                 ContentUnavailableView {
@@ -126,6 +140,7 @@ struct LibraryView: View {
                     Text("Descarga fondos desde Explorar o arrastra aquí imágenes, videos y carpetas.")
                 } actions: {
                     Button("Importar…") { state.showImporter = true }
+                        .glassButton(prominent: true)
                 }
             }
         }
@@ -144,8 +159,10 @@ struct LocalCard: View {
     private var isLockScreen: Bool { state.lockScreenID == wallpaper.id }
     private var isCurrent: Bool { isDesktop || isLockScreen }
 
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 14, style: .continuous) }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             Color.clear
                 .aspectRatio(16 / 10, contentMode: .fit)
                 .overlay {
@@ -153,52 +170,48 @@ struct LocalCard: View {
                 }
                 .overlay(alignment: .topLeading) { badges }
                 .overlay(alignment: .topTrailing) {
-                    Button { state.library.toggleFavorite(wallpaper) } label: {
-                        Image(systemName: wallpaper.isFavorite ? "heart.fill" : "heart")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(wallpaper.isFavorite ? .pink : .white)
-                            .frame(width: 28, height: 28)
-                            .background(.ultraThinMaterial, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .padding(6)
-                    .opacity(hovering || wallpaper.isFavorite ? 1 : 0)
-                }
-                .overlay {
-                    if hovering {
-                        HStack(spacing: 6) {
-                            Button { state.apply(wallpaper, to: .both) } label: {
-                                Label("Usar como fondo", systemImage: "desktopcomputer")
-                                    .font(.callout.weight(.medium))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .background(.regularMaterial, in: Capsule())
-                            }
-                            .help("Escritorio y pantalla de bloqueo")
-                            Button { state.apply(wallpaper, to: .lockScreen) } label: {
-                                Image(systemName: "lock.fill")
-                                    .font(.callout.weight(.medium))
-                                    .frame(width: 32, height: 32)
-                                    .background(.regularMaterial, in: Circle())
-                            }
-                            .help("Solo en la pantalla de bloqueo")
+                    if hovering || wallpaper.isFavorite {
+                        GlassIconButton(systemImage: wallpaper.isFavorite ? "heart.fill" : "heart",
+                                        help: wallpaper.isFavorite ? "Quitar de favoritos" : "Añadir a favoritos",
+                                        tint: wallpaper.isFavorite ? Color.pink : nil) {
+                            state.library.toggleFavorite(wallpaper)
                         }
-                        .buttonStyle(.plain)
-                        .transition(.opacity)
+                        .symbolEffect(.bounce, value: wallpaper.isFavorite)
+                        .padding(8)
+                        .transition(.scale.combined(with: .opacity))
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(alignment: .bottom) {
+                    if hovering {
+                        GlassGroup(spacing: 6) {
+                            HStack(spacing: 6) {
+                                Button { state.apply(wallpaper, to: .both) } label: {
+                                    Label("Usar como fondo", systemImage: "desktopcomputer")
+                                        .font(.callout.weight(.semibold))
+                                }
+                                .glassButton(prominent: true)
+                                .help("Escritorio y pantalla de bloqueo")
+                                GlassIconButton(systemImage: "lock.fill", help: "Solo en la pantalla de bloqueo") {
+                                    state.apply(wallpaper, to: .lockScreen)
+                                }
+                            }
+                        }
+                        .padding(10)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                }
+                .clipShape(shape)
                 .overlay {
                     if isCurrent {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(Color.accentColor, lineWidth: 3)
+                        shape.strokeBorder(Color.accentColor, lineWidth: 3)
                     }
                 }
-                .shadow(color: .black.opacity(hovering ? 0.25 : 0.08), radius: hovering ? 10 : 3, y: 2)
+                .scaleEffect(hovering ? 1.02 : 1)
+                .shadow(color: .black.opacity(hovering ? 0.28 : 0.1), radius: hovering ? 16 : 4, y: hovering ? 8 : 2)
 
             HStack(spacing: 6) {
                 Text(wallpaper.title)
-                    .font(.callout)
+                    .font(.callout.weight(.medium))
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if let res = wallpaper.resolutionText {
@@ -207,9 +220,10 @@ struct LocalCard: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            .padding(.horizontal, 4)
         }
         .contentShape(Rectangle())
-        .animation(.easeOut(duration: 0.15), value: hovering)
+        .animation(.spring(duration: 0.3, bounce: 0.25), value: hovering)
         .onHover { hovering = $0 }
         .onTapGesture(count: 2) { state.apply(wallpaper) }
         .contextMenu {
@@ -249,18 +263,10 @@ struct LocalCard: View {
             }
             if wallpaper.source == .wallpaperEngine { badge("WE", systemImage: nil) }
         }
-        .padding(6)
+        .padding(8)
     }
 
     private func badge(_ text: String, systemImage: String?) -> some View {
-        HStack(spacing: 3) {
-            if let systemImage { Image(systemName: systemImage) }
-            Text(text)
-        }
-        .font(.caption2.weight(.semibold))
-        .foregroundStyle(.white)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
-        .background(.black.opacity(0.55), in: Capsule())
+        GlassBadge(text: text, systemImage: systemImage)
     }
 }

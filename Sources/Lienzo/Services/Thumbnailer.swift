@@ -72,16 +72,32 @@ enum Thumbnailer {
     }
 }
 
-/// Caché en memoria de miniaturas locales.
+/// Caché en memoria de miniaturas locales, ya decodificadas (no al dibujarlas en el hilo principal).
 @MainActor
 final class ImageCache {
     static let shared = ImageCache()
-    private let cache = NSCache<NSURL, NSImage>()
+    private let cache: NSCache<NSURL, NSImage> = {
+        let c = NSCache<NSURL, NSImage>()
+        c.countLimit = 600
+        return c
+    }()
+
+    func cached(_ url: URL) -> NSImage? { cache.object(forKey: url as NSURL) }
 
     func image(for url: URL) async -> NSImage? {
-        if let cached = cache.object(forKey: url as NSURL) { return cached }
-        let data = await Task.detached(priority: .utility) { try? Data(contentsOf: url) }.value
-        guard let data, let image = NSImage(data: data) else { return nil }
+        if let cached = cached(url) { return cached }
+        let image = await Task.detached(priority: .utility) { () -> NSImage? in
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: 900,
+            ]
+            guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+            return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        }.value
+        guard let image else { return nil }
         cache.setObject(image, forKey: url as NSURL)
         return image
     }

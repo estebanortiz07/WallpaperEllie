@@ -6,6 +6,11 @@ struct LienzoApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var state = AppState.shared
 
+    init() {
+        // Caché más grande: las miniaturas de Wallhaven ya vistas salen del disco.
+        URLCache.shared = URLCache(memoryCapacity: 64 * 1024 * 1024, diskCapacity: 512 * 1024 * 1024)
+    }
+
     var body: some Scene {
         WindowGroup("Lienzo", id: "main") {
             ContentView()
@@ -26,6 +31,7 @@ struct LienzoApp: App {
             MenuBarView()
                 .environment(state)
         }
+        .menuBarExtraStyle(.window)
 
         Settings {
             SettingsView()

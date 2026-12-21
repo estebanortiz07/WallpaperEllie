@@ -21,7 +21,10 @@ incluidos **fondos en vivo (video)** al estilo Wallpaper Engine.
   - la pantalla duerme o se bloquea la sesión,
   - estás con batería (opcional).
 - **Rotación automática** cada 5 min… 1 día, a partir de favoritos, toda la biblioteca, solo imágenes o solo videos.
-- **Barra de menús**: siguiente fondo, pausar o reanudar, silenciar y rotación sin abrir la ventana.
+- **Barra de menús**: un panel con el fondo actual, siguiente fondo, pausar o reanudar, silenciar y rotación
+  sin abrir la ventana.
+- **Liquid Glass** en macOS 26 (compilando con Xcode 26): filtros flotantes, botones, tarjeta del fondo
+  actual, avisos y panel de la barra de menús de cristal; en macOS 14 y 15 usa materiales translúcidos.
 - API key de Wallhaven opcional guardada en el **Llavero**. Opción **abrir al iniciar sesión**.
 
 ## Compilar y ejecutar
