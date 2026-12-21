@@ -1,17 +1,22 @@
-import Foundation
+import SwiftUI
 
 /// Un fondo de Wallhaven, ya normalizado para la cuadrícula y el editor.
 struct RemoteWallpaper: Identifiable, Hashable {
     let id: String
     /// Miniatura con la misma proporción que la imagen completa (el recorte depende de ello).
     let thumbURL: URL
+    /// Miniatura más grande (432 px, recortada a 16:9) para la vista «Original»: se ve más nítida.
+    let gridThumbURL: URL
     let fullURL: URL
     let width: Int
     let height: Int
     var pageURL: URL?
+    /// Color dominante: se pinta en la tarjeta mientras llega la imagen.
+    var colorHex: String?
 
     var aspect: CGFloat { CGFloat(width) / CGFloat(max(height, 1)) }
     var resolutionText: String { "\(width)×\(height)" }
+    var placeholder: Color { colorHex.flatMap(Color.init(hex:))?.opacity(0.55) ?? Color.secondary.opacity(0.15) }
 }
 
 /// Lo que pide la pantalla de Explorar.
@@ -58,8 +63,10 @@ enum WallpaperSources {
         }
         let items = response.data.compactMap { item -> RemoteWallpaper? in
             guard let thumb = URL(string: item.thumbs.original), let full = URL(string: item.path) else { return nil }
-            return RemoteWallpaper(id: "wallhaven:\(item.id)", thumbURL: thumb, fullURL: full,
-                                   width: item.dimensionX, height: item.dimensionY, pageURL: URL(string: item.url))
+            return RemoteWallpaper(id: "wallhaven:\(item.id)", thumbURL: thumb,
+                                   gridThumbURL: URL(string: item.thumbs.large) ?? thumb, fullURL: full,
+                                   width: item.dimensionX, height: item.dimensionY, pageURL: URL(string: item.url),
+                                   colorHex: item.colors?.first)
         }
         // Al recortar en vertical se usa toda la altura: que llegue casi a la de la pantalla.
         let usable = items.filter { $0.width >= $0.height && CGFloat($0.height) >= req.screenPixels.height * 0.8 }

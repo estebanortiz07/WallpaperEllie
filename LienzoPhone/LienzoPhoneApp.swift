@@ -28,19 +28,22 @@ struct RootView: View {
             LibraryTab()
                 .tabItem { Label("Mis fondos", systemImage: "photo.stack") }
         }
+        .minimizingTabBar()
         .overlay(alignment: .top) {
             if let toast = state.toast {
-                Text(toast)
+                Label(toast, systemImage: "checkmark.circle.fill")
                     .font(.callout.weight(.medium))
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(.regularMaterial, in: Capsule())
-                    .shadow(radius: 8, y: 2)
+                    .padding(.vertical, 11)
+                    .glassSurface(Capsule())
+                    .shadow(color: .black.opacity(0.15), radius: 12, y: 4)
+                    .padding(.horizontal)
                     .padding(.top, 8)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .transition(.move(edge: .top).combined(with: .opacity).combined(with: .scale(scale: 0.9)))
+                    .onTapGesture { state.toast = nil }
             }
         }
-        .animation(.spring(duration: 0.3), value: state.toast)
+        .animation(.spring(duration: 0.4, bounce: 0.3), value: state.toast)
         .alert("Aviso", isPresented: Binding(
             get: { state.errorMessage != nil },
             set: { if !$0 { state.errorMessage = nil } }

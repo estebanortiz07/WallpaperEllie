@@ -174,8 +174,6 @@ struct PhonePreviewImage: View {
                         .resizable()
                         .aspectRatio(contentMode: .fill)
                         .transition(.opacity)
-                } else {
-                    Rectangle().fill(.quaternary)
                 }
             }
             .clipped()

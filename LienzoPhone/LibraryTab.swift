@@ -19,15 +19,19 @@ struct LibraryTab: View {
                     } description: {
                         Text("Elige uno en Explorar o importa una foto, ajusta el recorte y guárdalo aquí.")
                     } actions: {
-                        PhotosPicker("Importar de Fotos", selection: $pickerItem, matching: .images)
-                            .buttonStyle(.borderedProminent)
+                        PhotosPicker(selection: $pickerItem, matching: .images) {
+                            Label("Importar de Fotos", systemImage: "photo.on.rectangle")
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 4)
+                        }
+                        .glassButton(prominent: true)
                     }
                 } else {
                     ScrollView {
                         LazyVGrid(columns: columns, spacing: 8) {
                             ForEach(state.items) { item in
                                 Button { selected = item } label: { thumbnail(item) }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(PressableStyle())
                                     .contextMenu {
                                         Button("Guardar en Fotos", systemImage: "photo.badge.plus") {
                                             Task { await state.saveToPhotos(item) }
@@ -39,6 +43,8 @@ struct LibraryTab: View {
                             }
                         }
                         .padding(.horizontal)
+                        .padding(.bottom, 24)
+                        .animation(.spring(duration: 0.35), value: state.items)
                     }
                 }
             }
@@ -67,14 +73,15 @@ struct LibraryTab: View {
     }
 
     private func thumbnail(_ item: SavedWallpaper) -> some View {
-        Color.clear
+        Rectangle()
+            .fill(.quaternary)
             .aspectRatio(CGFloat(item.width) / CGFloat(max(item.height, 1)), contentMode: .fit)
             .overlay {
                 // Decodificada a tamaño de tarjeta (no los 1179×2556 del fondo) y en caché.
                 CachedImage(url: PhoneLibraryStorage.fileURL(for: item), maxPixel: 500)
             }
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func importPicked() {
@@ -101,29 +108,37 @@ struct SavedDetailView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 16) {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image {
-                        image.resizable().aspectRatio(contentMode: .fit)
-                    } else {
-                        ProgressView()
-                    }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                .frame(maxHeight: .infinity)
+                // Decodificada a la medida de la hoja y en su cola, no a tamaño completo.
+                Rectangle()
+                    .fill(.quaternary)
+                    .aspectRatio(CGFloat(item.width) / CGFloat(max(item.height, 1)), contentMode: .fit)
+                    .overlay { CachedImage(url: url, maxPixel: 1600) }
+                    .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                    .shadow(color: .black.opacity(0.2), radius: 16, y: 6)
+                    .frame(maxHeight: .infinity)
 
                 Text("\(item.width)×\(item.height)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
 
-                HStack {
-                    ShareLink(item: url) { Label("Compartir", systemImage: "square.and.arrow.up") }
-                        .buttonStyle(.bordered)
-                    Button {
-                        Task { await state.saveToPhotos(item) }
-                    } label: {
-                        Label("Guardar en Fotos", systemImage: "photo.badge.plus")
+                GlassGroup(spacing: 10) {
+                    HStack(spacing: 10) {
+                        ShareLink(item: url) {
+                            Label("Compartir", systemImage: "square.and.arrow.up")
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                        }
+                        .glassButton()
+                        Button {
+                            Task { await state.saveToPhotos(item) }
+                        } label: {
+                            Label("A Fotos", systemImage: "photo.badge.plus")
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                        }
+                        .glassButton(prominent: true)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .font(.body.weight(.semibold))
                 }
             }
             .padding()

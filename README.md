@@ -51,6 +51,9 @@ Wallhaven (`Sources/Lienzo/Shared/`).
   recorte inteligente del editor. Primero sale desde la miniatura y, en las tarjetas que ves, se cambia por el
   recorte desde la imagen completa (unos 6 MB cada una; con el Modo de datos reducidos no se descarga).
   **Original** muestra la imagen horizontal completa.
+- **Liquid Glass** en iOS 26 (compilando con Xcode 26): filtros, selector de vista, botones, avisos y
+  barra de pestañas de cristal; en iOS 17 y 18 usa materiales translúcidos. Respuesta háptica, tarjetas
+  que se hunden al tocarlas y el color dominante de cada fondo mientras carga.
 - **Recorte inteligente**: Vision busca caras o la zona más llamativa y centra el encuadre ahí,
   con el sujeto un poco por debajo del centro para dejar sitio al reloj.
 - **Editor con vista previa realista**: la forma de tu pantalla con la Isla Dinámica, el reloj de la

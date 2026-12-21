@@ -69,15 +69,17 @@ final class PhoneState {
 
     // MARK: - Biblioteca
 
+    /// Guarda un JPEG ya codificado; la escritura en disco va fuera del hilo principal.
     @discardableResult
-    func add(_ image: UIImage, title: String, sourceURL: String?) throws -> SavedWallpaper {
-        guard let data = image.jpegData(compressionQuality: 0.92) else { throw PhoneError.badImage }
+    func add(jpeg data: Data, pixelSize: CGSize, title: String, sourceURL: String?) async throws -> SavedWallpaper {
         let id = UUID()
         let item = SavedWallpaper(id: id, title: title, fileName: "\(id.uuidString).jpg",
-                                  width: Int(image.size.width * image.scale),
-                                  height: Int(image.size.height * image.scale),
+                                  width: Int(pixelSize.width), height: Int(pixelSize.height),
                                   sourceURL: sourceURL)
-        try data.write(to: PhoneLibraryStorage.fileURL(for: item), options: .atomic)
+        let url = PhoneLibraryStorage.fileURL(for: item)
+        try await Task.detached(priority: .userInitiated) {
+            try data.write(to: url, options: .atomic)
+        }.value
         items.insert(item, at: 0)
         PhoneLibraryStorage.save(items)
         return item
@@ -134,6 +136,7 @@ final class PhoneExploreModel {
         case original
         var id: String { rawValue }
         var title: String { self == .phone ? "Vista celular" : "Original" }
+        var icon: String { self == .phone ? "iphone" : "photo" }
     }
 
     /// Temas rápidos: búsquedas en inglés, que es como etiquetan casi todas las fuentes.

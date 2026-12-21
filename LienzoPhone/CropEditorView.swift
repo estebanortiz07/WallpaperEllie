@@ -24,6 +24,13 @@ struct CropEditorView: View {
             case .none: return "Limpio"
             }
         }
+        var icon: String {
+            switch self {
+            case .lock: return "lock.fill"
+            case .home: return "square.grid.2x2.fill"
+            case .none: return "eye.slash"
+            }
+        }
     }
 
     @Environment(PhoneState.self) private var state
@@ -41,9 +48,9 @@ struct CropEditorView: View {
     @State private var screen = ScreenSpec(pixelSize: CGSize(width: 1179, height: 2556))
     @State private var crop: CGRect = .zero
     @State private var guides: Guides = .lock
-    @State private var lastTranslation: CGSize = .zero
-    @State private var lastMagnification: CGFloat = 1
     @State private var isSaving = false
+    @State private var autoCount = 0
+    @State private var savedCount = 0
 
     init(editable: EditableImage) {
         self.editable = editable
@@ -59,85 +66,96 @@ struct CropEditorView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 14) {
-                GeometryReader { geo in
-                    let frame = fit(aspect: screen.aspect, in: geo.size)
-                    phone(size: frame)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-
-                Picker("Guías", selection: $guides) {
-                    ForEach(Guides.allCases) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal)
-
-                qualityLabel
-
-                HStack(spacing: 10) {
-                    Button { autoCrop() } label: {
-                        Label("Auto", systemImage: "wand.and.stars")
-                    }
-                    .buttonStyle(.bordered)
-
-                    Button { save(toPhotos: false) } label: {
-                        Label("A Lienzo", systemImage: "square.and.arrow.down")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-
-                    Button { save(toPhotos: true) } label: {
-                        Label("A Fotos", systemImage: "photo.badge.plus")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-                .disabled(isSaving || crop == .zero || !isFullQuality)
-                .padding(.horizontal)
-                .padding(.bottom, 8)
+            GeometryReader { geo in
+                let frame = fit(aspect: screen.aspect, in: geo.size)
+                CropCanvas(crop: $crop, image: displayImage, imageSize: imageSize, aspect: screen.aspect,
+                           guides: guides, size: frame, onDoubleTap: autoCrop)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .padding(.top, 4)
+            .safeAreaInset(edge: .bottom, spacing: 12) { controls }
+            .background { ambientBackground }
             .navigationTitle("Ajustar fondo")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancelar") { dismiss() }
+                    Button { dismiss() } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("Cancelar")
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button { autoCrop() } label: { Image(systemName: "wand.and.stars") }
+                        .accessibilityLabel("Encuadre automático")
+                        .disabled(crop == .zero)
                 }
             }
             .overlay {
-                if isSaving { ProgressView().controlSize(.large) }
+                if isSaving {
+                    ProgressView()
+                        .controlSize(.large)
+                        .padding(28)
+                        .glassSurface(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                        .transition(.scale(scale: 0.85).combined(with: .opacity))
+                }
             }
+            .animation(.spring(duration: 0.3), value: isSaving)
         }
+        .preferredColorScheme(.dark)
+        .sensoryFeedback(.impact(weight: .medium), trigger: autoCount)
+        .sensoryFeedback(.success, trigger: savedCount)
         .task {
             screen = ScreenSpec.current
             // El encuadre se calcula sobre la vista previa, así aparece enseguida.
-            crop = await SmartCrop.suggest(for: image, aspect: screen.aspect)
+            let suggestion = await SmartCrop.suggest(for: image, aspect: screen.aspect)
+            if crop == .zero { crop = suggestion }
             await loadFullQuality()
         }
     }
 
-    // MARK: - Vista previa
+    // MARK: - Partes
 
-    private func phone(size: CGSize) -> some View {
-        let scale = crop.width > 0 ? size.width / crop.width : 0
-        let corner = size.width * 0.13
-        return Color.black
-            .frame(width: size.width, height: size.height)
-            .overlay(alignment: .topLeading) {
-                Image(decorative: displayImage, scale: 1)
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(width: imageSize.width * scale, height: imageSize.height * scale)
-                    .offset(x: -crop.minX * scale, y: -crop.minY * scale)
+    /// La propia foto, muy difuminada, de fondo: el editor se siente parte de la imagen.
+    /// Se usa la miniatura (unos cientos de píxeles), así el desenfoque no cuesta nada.
+    private var ambientBackground: some View {
+        Image(decorative: editable.preview, scale: 1)
+            .resizable()
+            .aspectRatio(contentMode: .fill)
+            .blur(radius: 50, opaque: true)
+            .overlay(Color.black.opacity(0.45))
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+    }
+
+    private var controls: some View {
+        VStack(spacing: 12) {
+            GlassSegmented(selection: $guides, options: Guides.allCases,
+                           title: { $0.title }, icon: { $0.icon })
+
+            qualityLabel
+                .frame(minHeight: 18)
+                .animation(.smooth(duration: 0.25), value: isFullQuality)
+
+            GlassGroup(spacing: 10) {
+                HStack(spacing: 10) {
+                    Button { save(toPhotos: false) } label: {
+                        Label("A Lienzo", systemImage: "square.and.arrow.down")
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .glassButton()
+
+                    Button { save(toPhotos: true) } label: {
+                        Label("A Fotos", systemImage: "photo.badge.plus")
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .glassButton(prominent: true)
+                }
+                .font(.body.weight(.semibold))
             }
-            .overlay { PhoneGuides(kind: guides, size: size) }
-            .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: corner, style: .continuous)
-                    .strokeBorder(.secondary.opacity(0.6), lineWidth: 1)
-            }
-            .contentShape(Rectangle())
-            .gesture(dragGesture(scale: scale).simultaneously(with: zoomGesture))
-            .onTapGesture(count: 2) { autoCrop() }
+            .disabled(isSaving || crop == .zero || !isFullQuality)
+        }
+        .padding(.horizontal)
+        .padding(.bottom, 6)
     }
 
     private var qualityLabel: some View {
@@ -148,8 +166,8 @@ struct CropEditorView: View {
             } else if !isFullQuality {
                 HStack(spacing: 8) {
                     if progress > 0 {
-                        ProgressView(value: progress).frame(width: 80)
-                        Text("Alta calidad… \(Int(progress * 100)) %")
+                        ProgressView(value: progress).frame(width: 80).tint(.white)
+                        Text("Alta calidad… \(Int(progress * 100)) %").monospacedDigit()
                     } else {
                         ProgressView().controlSize(.small)
                         Text("Descargando en alta calidad…")
@@ -166,49 +184,13 @@ struct CropEditorView: View {
                 Label("Se amplía un poco", systemImage: "info.circle")
                     .foregroundStyle(.secondary)
             } else {
-                Label("Nitidez perfecta para tu pantalla", systemImage: "checkmark.seal.fill")
+                Label("Nitidez perfecta · arrastra o pellizca para ajustar", systemImage: "checkmark.seal.fill")
                     .foregroundStyle(.green)
             }
         }
         .font(.footnote)
-    }
-
-    // MARK: - Gestos
-
-    private func dragGesture(scale: CGFloat) -> some Gesture {
-        DragGesture()
-            .onChanged { value in
-                guard scale > 0 else { return }
-                let dx = value.translation.width - lastTranslation.width
-                let dy = value.translation.height - lastTranslation.height
-                lastTranslation = value.translation
-                var r = crop
-                r.origin.x -= dx / scale
-                r.origin.y -= dy / scale
-                crop = SmartCrop.clamp(r, to: imageSize)
-            }
-            .onEnded { _ in lastTranslation = .zero }
-    }
-
-    private var zoomGesture: some Gesture {
-        MagnifyGesture()
-            .onChanged { value in
-                let factor = value.magnification / lastMagnification
-                lastMagnification = value.magnification
-                zoom(by: factor)
-            }
-            .onEnded { _ in lastMagnification = 1 }
-    }
-
-    /// Acerca (factor > 1) o aleja manteniendo el centro del encuadre.
-    private func zoom(by factor: CGFloat) {
-        guard factor > 0, crop.width > 0 else { return }
-        let maxSize = SmartCrop.largestRect(aspect: screen.aspect, in: imageSize)
-        let minWidth = max(maxSize.width * 0.15, 64)
-        let width = min(max(crop.width / factor, minWidth), maxSize.width)
-        let height = width / screen.aspect
-        let rect = CGRect(x: crop.midX - width / 2, y: crop.midY - height / 2, width: width, height: height)
-        crop = SmartCrop.clamp(rect, to: imageSize)
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
     }
 
     // MARK: - Carga
@@ -244,9 +226,14 @@ struct CropEditorView: View {
     // MARK: - Acciones
 
     private func autoCrop() {
+        guard crop != .zero else { return }
+        autoCount += 1
+        let current = image
         Task {
-            let suggestion = await SmartCrop.suggest(for: image, aspect: screen.aspect)
-            withAnimation(.spring(duration: 0.35)) { crop = suggestion }
+            let suggestion = await SmartCrop.suggest(for: current, aspect: screen.aspect)
+            // Si mientras tanto llegó la imagen completa, este encuadre ya no vale.
+            guard current === image else { return }
+            withAnimation(.spring(duration: 0.4, bounce: 0.2)) { crop = suggestion }
         }
     }
 
@@ -255,10 +242,11 @@ struct CropEditorView: View {
         let crop = crop, image = image, pixelSize = screen.pixelSize
         Task {
             defer { isSaving = false }
-            let rendered = await Task.detached(priority: .userInitiated) {
-                SmartCrop.render(image, crop: crop, to: pixelSize)
-            }.value
-            guard let rendered, let data = rendered.jpegData(compressionQuality: 0.92) else {
+            // Recorte, escalado y JPEG de una vez, fuera del hilo principal: la animación no se traba.
+            let data = await ImageWork.run(.editor, priority: .veryHigh) {
+                SmartCrop.render(image, crop: crop, to: pixelSize)?.jpegData(compressionQuality: 0.92)
+            }
+            guard let data else {
                 state.errorMessage = PhoneError.badImage.localizedDescription
                 return
             }
@@ -267,9 +255,12 @@ struct CropEditorView: View {
                     try await state.saveToPhotos(data)
                     state.showToast("Guardado en Fotos. Ve a Ajustes → Fondo de pantalla.")
                 } else {
-                    try state.add(rendered, title: editable.title, sourceURL: editable.sourceURL)
+                    try await state.add(jpeg: data, pixelSize: pixelSize, title: editable.title,
+                                        sourceURL: editable.sourceURL)
                     state.showToast("Guardado en tu biblioteca de Lienzo")
                 }
+                savedCount += 1
+                try? await Task.sleep(for: .milliseconds(150))
                 dismiss()
             } catch {
                 state.errorMessage = error.localizedDescription
@@ -283,6 +274,101 @@ struct CropEditorView: View {
             return CGSize(width: available.height * aspect, height: available.height)
         }
         return CGSize(width: available.width, height: available.width / aspect)
+    }
+}
+
+/// Vista previa con forma de iPhone que se arrastra y se pellizca.
+/// Mientras dura el gesto, el encuadre vive aquí dentro: así cada fotograma solo redibuja
+/// la imagen y no todo el editor. Al soltar, se pasa al editor.
+private struct CropCanvas: View {
+    @Binding var crop: CGRect
+    let image: CGImage
+    /// Tamaño de la imagen en la que están las coordenadas de `crop`.
+    let imageSize: CGSize
+    let aspect: CGFloat
+    let guides: CropEditorView.Guides
+    let size: CGSize
+    let onDoubleTap: () -> Void
+
+    @State private var live: CGRect?
+    @State private var lastTranslation: CGSize = .zero
+    @State private var lastMagnification: CGFloat = 1
+
+    var body: some View {
+        let rect = live ?? crop
+        let scale = rect.width > 0 ? size.width / rect.width : 0
+        let corner = size.width * 0.13
+        return Color.black
+            .frame(width: size.width, height: size.height)
+            .overlay(alignment: .topLeading) {
+                Image(decorative: image, scale: 1)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: imageSize.width * scale, height: imageSize.height * scale)
+                    .offset(x: -rect.minX * scale, y: -rect.minY * scale)
+            }
+            .overlay { PhoneGuides(kind: guides, size: size) }
+            .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: corner, style: .continuous)
+                    .strokeBorder(.white.opacity(0.25), lineWidth: 1)
+            }
+            .shadow(color: .black.opacity(0.35), radius: 24, y: 10)
+            .scaleEffect(live == nil ? 1 : 0.985)
+            .animation(.spring(duration: 0.3, bounce: 0.3), value: live == nil)
+            .contentShape(Rectangle())
+            .gesture(dragGesture(scale: scale).simultaneously(with: zoomGesture))
+            .onTapGesture(count: 2, perform: onDoubleTap)
+            .onChange(of: imageSize) {
+                // Llegó la imagen completa: las coordenadas del gesto en curso ya no valen.
+                live = nil
+                lastTranslation = .zero
+                lastMagnification = 1
+            }
+    }
+
+    private func dragGesture(scale: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 2)
+            .onChanged { value in
+                guard scale > 0 else { return }
+                let dx = value.translation.width - lastTranslation.width
+                let dy = value.translation.height - lastTranslation.height
+                lastTranslation = value.translation
+                var r = live ?? crop
+                r.origin.x -= dx / scale
+                r.origin.y -= dy / scale
+                live = SmartCrop.clamp(r, to: imageSize)
+            }
+            .onEnded { _ in commit() }
+    }
+
+    private var zoomGesture: some Gesture {
+        MagnifyGesture()
+            .onChanged { value in
+                let factor = value.magnification / lastMagnification
+                lastMagnification = value.magnification
+                zoom(by: factor)
+            }
+            .onEnded { _ in commit() }
+    }
+
+    private func commit() {
+        if let live { crop = live }
+        live = nil
+        lastTranslation = .zero
+        lastMagnification = 1
+    }
+
+    /// Acerca (factor > 1) o aleja manteniendo el centro del encuadre.
+    private func zoom(by factor: CGFloat) {
+        let current = live ?? crop
+        guard factor > 0, current.width > 0 else { return }
+        let maxSize = SmartCrop.largestRect(aspect: aspect, in: imageSize)
+        let minWidth = max(maxSize.width * 0.15, 64)
+        let width = min(max(current.width / factor, minWidth), maxSize.width)
+        let height = width / aspect
+        let rect = CGRect(x: current.midX - width / 2, y: current.midY - height / 2, width: width, height: height)
+        live = SmartCrop.clamp(rect, to: imageSize)
     }
 }
 
